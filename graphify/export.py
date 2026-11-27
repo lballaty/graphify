@@ -326,6 +326,22 @@ def to_cypher(G: nx.Graph, output_path: str) -> None:
         f.write("\n".join(lines))
 
 
+def _json_script_data(value: object) -> str:
+    """Serialize JSON safely for an HTML script-data context.
+
+    JSON quoting alone does not stop the HTML parser from treating a literal
+    ``</script>`` inside a string as the end of the script element. Escaping
+    HTML-significant characters preserves the same JavaScript values while
+    preventing that parser break-out.
+    """
+    return (
+        json.dumps(value)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
+
+
 def to_html(
     G: nx.Graph,
     communities: dict[int, list[str]],
@@ -338,6 +354,7 @@ def to_html(
     community filter, physics clustering by community, confidence-styled edges.
     Raises ValueError if graph exceeds MAX_NODES_FOR_VIZ.
     """
+
     if G.number_of_nodes() > MAX_NODES_FOR_VIZ:
         raise ValueError(
             f"Graph has {G.number_of_nodes()} nodes - too large for HTML viz. "
@@ -346,7 +363,7 @@ def to_html(
 
     node_community = _node_community_map(communities)
     degree = dict(G.degree())
-    max_deg = max(degree.values()) if degree else 1
+    max_deg = max(degree.values(), default=0) or 1
 
     # Build nodes list for vis.js
     vis_nodes = []
@@ -396,10 +413,10 @@ def to_html(
         n = len(communities.get(cid, []))
         legend_data.append({"cid": cid, "color": color, "label": lbl, "count": n})
 
-    nodes_json = json.dumps(vis_nodes)
-    edges_json = json.dumps(vis_edges)
-    legend_json = json.dumps(legend_data)
-    hyperedges_json = json.dumps(getattr(G, "graph", {}).get("hyperedges", []))
+    nodes_json = _json_script_data(vis_nodes)
+    edges_json = _json_script_data(vis_edges)
+    legend_json = _json_script_data(legend_data)
+    hyperedges_json = _json_script_data(getattr(G, "graph", {}).get("hyperedges", []))
     title = _html.escape(sanitize_label(str(output_path)))
     stats = f"{G.number_of_nodes()} nodes &middot; {G.number_of_edges()} edges &middot; {len(communities)} communities"
 
@@ -408,7 +425,9 @@ def to_html(
 <head>
 <meta charset="UTF-8">
 <title>graphify - {title}</title>
-<script src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+<script src="https://unpkg.com/vis-network@10.1.5/standalone/umd/vis-network.min.js"
+        integrity="sha384-GtjYkhwhAE+SrjDGQbQux3taYY5IiPH6XHwwKXF+WdyoI1hp193Dg+3BoQDfF7VH"
+        crossorigin="anonymous"></script>
 {_html_styles()}
 </head>
 <body>

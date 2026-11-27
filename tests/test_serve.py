@@ -14,6 +14,7 @@ from graphify.serve import (
     _tokenize,
     _find_node,
     _fuzzy_node_ids,
+    _build_search_index,
 )
 
 
@@ -193,6 +194,14 @@ def test_score_nodes_substring_fallback_still_matches():
 
 def test_score_nodes_empty_terms():
     assert _score_nodes(_make_graph(), []) == []
+
+def test_cached_search_index_preserves_query_results():
+    G = _make_graph()
+    search_index = _build_search_index(G)
+    terms = _tokenize("clustr")
+    assert _score_nodes(G, terms, search_index) == _score_nodes(G, terms)
+    assert _fuzzy_node_ids(G, terms, vocab=search_index["vocab"]) == _fuzzy_node_ids(G, terms)
+    assert _find_node(G, "clustr", search_index) == _find_node(G, "clustr")
 
 
 # --- _find_node: ranked ---

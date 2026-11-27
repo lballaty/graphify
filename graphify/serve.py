@@ -52,6 +52,31 @@ def _tokenize(text: str) -> list[str]:
     return [m.group(0).lower() for m in _WORD_RE.finditer(text or "")]
 
 
+def _build_search_index(G: nx.Graph) -> dict:
+    """Build immutable per-node token and degree data for repeated MCP queries."""
+    degrees = dict(G.degree())
+    nodes: dict[str, dict] = {}
+    vocab: dict[str, list[str]] = {}
+    for nid, data in G.nodes(data=True):
+        label = data.get("label", "")
+        tokens = set(_tokenize(label))
+        nodes[nid] = {
+            "label": label,
+            "label_lower": label.lower(),
+            "label_tokens": tokens,
+            "source_lower": data.get("source_file", "").lower(),
+            "degree": degrees.get(nid, 0),
+        }
+        for word in tokens | ({label.lower()} if label else set()):
+            if word:
+                vocab.setdefault(word, []).append(nid)
+    return {
+        "nodes": nodes,
+        "vocab": vocab,
+        "max_degree": max(degrees.values(), default=0) or 1,
+    }
+
+
 # Degree boost is a MILD tiebreaker only. It must never let a hub outrank a node
 # with a clearly stronger term match, so it is capped well below the gap between
 # match tiers (exact 2.0 / prefix 1.2 / substring 0.5).
@@ -80,7 +105,11 @@ def _relevance(term_set: set[str], label_tokens: set[str], label_lower: str, sou
     return score
 
 
-def _score_nodes(G: nx.Graph, terms: list[str]) -> list[tuple[float, str]]:
+def _score_nodes(
+    G: nx.Graph,
+    terms: list[str],
+    search_index: dict | None = None,
+) -> list[tuple[float, str]]:
     """Rank nodes for a query by word-aware relevance, with a dampened degree boost.
 
     Relevance dominates: a specific low-degree node that matches strongly outranks
@@ -89,22 +118,37 @@ def _score_nodes(G: nx.Graph, terms: list[str]) -> list[tuple[float, str]]:
     term_set = {t for t in terms if t}
     if not term_set:
         return []
-    degrees = dict(G.degree())
-    max_deg = max(degrees.values()) if degrees else 1
+    indexed_nodes = search_index["nodes"] if search_index else None
+    degrees = dict(G.degree()) if indexed_nodes is None else None
+    max_deg = (
+        max(degrees.values()) if degrees else 1
+    ) if indexed_nodes is None else search_index["max_degree"]
     scored: list[tuple[float, str]] = []
     for nid, data in G.nodes(data=True):
-        label = data.get("label", "")
-        rel = _relevance(term_set, set(_tokenize(label)), label.lower(), data.get("source_file", "").lower())
+        cached = indexed_nodes.get(nid) if indexed_nodes is not None else None
+        label = cached["label"] if cached is not None else data.get("label", "")
+        tokens = cached["label_tokens"] if cached is not None else set(_tokenize(label))
+        source = cached["source_lower"] if cached is not None else data.get("source_file", "").lower()
+        degree = cached["degree"] if cached is not None else degrees.get(nid, 0)
+        rel = _relevance(term_set, tokens, label.lower(), source)
         if rel <= 0:
             continue
-        rel *= 1.0 + _DEGREE_BOOST * (degrees.get(nid, 0) / (max_deg or 1))
+        rel *= 1.0 + _DEGREE_BOOST * (degree / (max_deg or 1))
         scored.append((rel, nid))
     # score desc, then degree desc, then id for stable ties.
-    scored.sort(key=lambda s: (-s[0], -degrees.get(s[1], 0), s[1]))
+    if indexed_nodes is None:
+        scored.sort(key=lambda s: (-s[0], -degrees.get(s[1], 0), s[1]))
+    else:
+        scored.sort(key=lambda s: (-s[0], -indexed_nodes[s[1]]["degree"], s[1]))
     return scored
 
 
-def _fuzzy_node_ids(G: nx.Graph, terms: list[str], limit: int = 5) -> list[str]:
+def _fuzzy_node_ids(
+    G: nx.Graph,
+    terms: list[str],
+    limit: int = 5,
+    vocab: dict[str, list[str]] | None = None,
+) -> list[str]:
     """Difflib fuzzy fallback: map query terms to the nearest node labels/tokens.
 
     Only used when exact/substring scoring returns nothing, so a typo'd query
@@ -114,12 +158,8 @@ def _fuzzy_node_ids(G: nx.Graph, terms: list[str], limit: int = 5) -> list[str]:
     term_list = [t for t in terms if t]
     if not term_list:
         return []
-    vocab: dict[str, list[str]] = {}
-    for nid, data in G.nodes(data=True):
-        label = data.get("label", "")
-        for w in set(_tokenize(label)) | ({label.lower()} if label else set()):
-            if w:
-                vocab.setdefault(w, []).append(nid)
+    if vocab is None:
+        vocab = _build_search_index(G)["vocab"]
     if not vocab:
         return []
     words = list(vocab)
@@ -217,7 +257,11 @@ def _subgraph_to_text(
     return output
 
 
-def _find_node(G: nx.Graph, label: str) -> list[str]:
+def _find_node(
+    G: nx.Graph,
+    label: str,
+    search_index: dict | None = None,
+) -> list[str]:
     """Return node IDs matching the term, best match first.
 
     Exact id/label match ranks first, then shared word tokens, then substring;
@@ -225,13 +269,17 @@ def _find_node(G: nx.Graph, label: str) -> list[str]:
     """
     term = label.lower()
     term_tokens = set(_tokenize(label))
+    indexed_nodes = search_index["nodes"] if search_index else None
     scored: list[tuple[float, str]] = []
     for nid, d in G.nodes(data=True):
-        lab_lower = d.get("label", "").lower()
+        cached = indexed_nodes.get(nid) if indexed_nodes is not None else None
+        node_label = cached["label"] if cached is not None else d.get("label", "")
+        lab_lower = cached["label_lower"] if cached is not None else node_label.lower()
         if term == nid.lower() or term == lab_lower:
-            scored.append((1000.0 + G.degree(nid), nid))
+            degree = cached["degree"] if cached is not None else G.degree(nid)
+            scored.append((1000.0 + degree, nid))
             continue
-        lab_tokens = set(_tokenize(d.get("label", "")))
+        lab_tokens = cached["label_tokens"] if cached is not None else set(_tokenize(node_label))
         exact = len(term_tokens & lab_tokens)
         prefix = 0 if exact else sum(
             1 for t in term_tokens
@@ -239,10 +287,11 @@ def _find_node(G: nx.Graph, label: str) -> list[str]:
         )
         substr = 1 if term and term in lab_lower else 0
         if exact or prefix or substr:
-            scored.append((exact * 2.0 + prefix * 1.2 + substr * 0.5 + G.degree(nid) / 1000.0, nid))
+            degree = cached["degree"] if cached is not None else G.degree(nid)
+            scored.append((exact * 2.0 + prefix * 1.2 + substr * 0.5 + degree / 1000.0, nid))
     scored.sort(key=lambda s: (-s[0], s[1]))
     if not scored:
-        return _fuzzy_node_ids(G, _tokenize(label))
+        return _fuzzy_node_ids(G, _tokenize(label), vocab=search_index["vocab"] if search_index else None)
     return [nid for _, nid in scored]
 
 
@@ -257,6 +306,7 @@ def serve(graph_path: str | None = None) -> None:
 
     G = _load_graph(graph_path)
     communities = _communities_from_graph(G)
+    search_index = _build_search_index(G)
 
     server = Server("graphify")
 
@@ -339,11 +389,11 @@ def serve(graph_path: str | None = None) -> None:
         depth = min(int(arguments.get("depth", 3)), 6)
         budget = int(arguments.get("token_budget", 2000))
         terms = _tokenize(question)
-        scored = _score_nodes(G, terms)
+        scored = _score_nodes(G, terms, search_index)
         start_nodes = [nid for _, nid in scored[:3]]
         fuzzy_note = ""
         if not start_nodes:
-            start_nodes = _fuzzy_node_ids(G, terms)
+            start_nodes = _fuzzy_node_ids(G, terms, vocab=search_index["vocab"])
             if not start_nodes:
                 return "No matching nodes found."
             fuzzy_note = "(fuzzy match — no exact hits)\n"
@@ -352,7 +402,7 @@ def serve(graph_path: str | None = None) -> None:
         return fuzzy_note + header + _subgraph_to_text(G, nodes, edges, budget, terms=terms)
 
     def _tool_get_node(arguments: dict) -> str:
-        matches = _find_node(G, arguments["label"])
+        matches = _find_node(G, arguments["label"], search_index)
         if not matches:
             return f"No node matching '{arguments['label']}' found."
         nid = matches[0]
@@ -369,7 +419,7 @@ def serve(graph_path: str | None = None) -> None:
     def _tool_get_neighbors(arguments: dict) -> str:
         label = arguments["label"].lower()
         rel_filter = arguments.get("relation_filter", "").lower()
-        matches = _find_node(G, label)
+        matches = _find_node(G, label, search_index)
         if not matches:
             return f"No node matching '{label}' found."
         nid = matches[0]
@@ -413,8 +463,8 @@ def serve(graph_path: str | None = None) -> None:
         )
 
     def _tool_shortest_path(arguments: dict) -> str:
-        src_scored = _score_nodes(G, _tokenize(arguments["source"]))
-        tgt_scored = _score_nodes(G, _tokenize(arguments["target"]))
+        src_scored = _score_nodes(G, _tokenize(arguments["source"]), search_index)
+        tgt_scored = _score_nodes(G, _tokenize(arguments["target"]), search_index)
         if not src_scored:
             return f"No node matching source '{arguments['source']}' found."
         if not tgt_scored:

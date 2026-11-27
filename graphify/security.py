@@ -38,10 +38,24 @@ def validate_url(url: str) -> str:
             f"Got: {url!r}"
         )
 
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Blocked URLs containing embedded credentials.")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Blocked URL with an invalid port: {url!r}") from exc
+
     hostname = parsed.hostname
+    if not hostname:
+        raise ValueError(f"Blocked URL without a hostname: {url!r}")
+
     if hostname:
         # Block known cloud metadata hostnames
-        if hostname.lower() in _BLOCKED_HOSTS:
+        normalized_hostname = hostname.rstrip(".").lower()
+        if normalized_hostname in _BLOCKED_HOSTS or any(
+            normalized_hostname.endswith("." + blocked) for blocked in _BLOCKED_HOSTS
+        ):
             raise ValueError(
                 f"Blocked cloud metadata endpoint '{hostname}'. "
                 f"Got: {url!r}"
@@ -49,17 +63,19 @@ def validate_url(url: str) -> str:
 
         # Resolve hostname and block private/reserved IP ranges
         try:
-            infos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+            if not infos:
+                raise ValueError(f"Blocked URL whose hostname did not resolve: {hostname!r}.")
             for info in infos:
                 addr = info[4][0]
                 ip = ipaddress.ip_address(addr)
-                if ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local:
+                if not ip.is_global:
                     raise ValueError(
-                        f"Blocked private/internal IP {addr} (resolved from '{hostname}'). "
+                        f"Blocked non-public IP {addr} (resolved from '{hostname}'). "
                         f"Got: {url!r}"
                     )
-        except socket.gaierror:
-            pass  # DNS failure will surface later during fetch
+        except socket.gaierror as exc:
+            raise ValueError(f"Blocked URL whose hostname could not be resolved: {hostname!r}.") from exc
 
     return url
 
@@ -100,6 +116,10 @@ def safe_fetch(url: str, max_bytes: int = _MAX_FETCH_BYTES, timeout: int = 30) -
         urllib.error.URLError   - DNS / connection failure
         OSError               - size cap exceeded
     """
+    if max_bytes < 1:
+        raise ValueError("max_bytes must be a positive integer.")
+    if timeout <= 0:
+        raise ValueError("timeout must be a positive number of seconds.")
     validate_url(url)
     opener = _build_opener()
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 graphify/1.0"})

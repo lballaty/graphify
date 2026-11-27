@@ -45,6 +45,25 @@ def test_validate_url_rejects_empty_scheme():
     with pytest.raises(ValueError):
         validate_url("//no-scheme.example.com")
 
+def test_validate_url_rejects_embedded_credentials():
+    with pytest.raises(ValueError, match="credentials"):
+        validate_url("https://user:password@example.com/path")
+
+def test_validate_url_fails_closed_when_dns_fails():
+    with patch("graphify.security.socket.getaddrinfo", side_effect=__import__("socket").gaierror):
+        with pytest.raises(ValueError, match="could not be resolved"):
+            validate_url("https://unresolved.example/path")
+
+def test_validate_url_rejects_non_public_dns_results():
+    private_info = (2, 1, 6, "", ("10.0.0.5", 0))
+    with patch("graphify.security.socket.getaddrinfo", return_value=[private_info]):
+        with pytest.raises(ValueError, match="non-public IP"):
+            validate_url("https://public-looking.example/path")
+
+def test_validate_url_blocks_metadata_subdomains():
+    with pytest.raises(ValueError, match="metadata endpoint"):
+        validate_url("http://subdomain.metadata.google.internal/path")
+
 
 # ---------------------------------------------------------------------------
 # safe_fetch - scheme and redirect guards (mocked network)
@@ -104,6 +123,12 @@ def test_safe_fetch_raises_on_size_exceeded():
         mock_opener_fn.return_value = mock_opener
         with pytest.raises(OSError, match="size limit"):
             safe_fetch("https://example.com/huge", max_bytes=65_536)
+
+def test_safe_fetch_rejects_non_positive_limits():
+    with pytest.raises(ValueError, match="max_bytes"):
+        safe_fetch("https://example.com/", max_bytes=0)
+    with pytest.raises(ValueError, match="timeout"):
+        safe_fetch("https://example.com/", timeout=0)
 
 
 # ---------------------------------------------------------------------------

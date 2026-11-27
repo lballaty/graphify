@@ -70,6 +70,35 @@ def test_build_graph_outputs_writes_report_and_graph(tmp_path):
     assert result["graph"].number_of_nodes() == 2
 
 
+def test_build_graph_outputs_reports_when_html_is_omitted(tmp_path, monkeypatch, capsys):
+    extraction = {
+        "nodes": [
+            {"id": "a", "label": "A", "file_type": "code", "source_file": "a.py"},
+            {"id": "b", "label": "B", "file_type": "code", "source_file": "b.py"},
+        ],
+        "edges": [
+            {"source": "a", "target": "b", "relation": "uses", "confidence": "EXTRACTED", "source_file": "a.py"},
+        ],
+    }
+    detection = {
+        "files": {"code": ["a.py"], "document": [], "paper": [], "image": []},
+        "total_files": 1,
+        "total_words": 0,
+    }
+
+    def omit_html(*args, **kwargs):
+        raise ValueError("graph is too large for HTML visualization")
+
+    monkeypatch.setattr("graphify.export.to_html", omit_html)
+    output_dir = tmp_path / "graphify-out"
+    result = build_graph_outputs(extraction, detection, root=tmp_path, output_dir=output_dir)
+
+    assert result["html_written"] is False
+    assert (output_dir / "graph.json").exists()
+    assert (output_dir / "GRAPH_REPORT.md").exists()
+    assert "HTML visualization omitted: graph is too large" in capsys.readouterr().err
+
+
 def test_filter_detection_for_profile_respects_include_and_exclude_patterns(tmp_path):
     src = tmp_path / "src"
     docs = tmp_path / "docs"

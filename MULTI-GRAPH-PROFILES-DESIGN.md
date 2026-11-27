@@ -1,5 +1,7 @@
 # Multi-Graph Profiles Design
 
+> **Status note (2026-11-27):** This document began as a proposal. The index, named profiles, deterministic discovery helper, grouped `run` commands, and shared profile pipeline described here have since been implemented in part. For current gaps and remaining work, see `TODO.md`; this file remains useful as design rationale, not as a statement that every rollout phase is pending.
+
 This document describes a proposed design for supporting multiple graph views per repository in Graphify.
 
 The goal is to make Graphify useful for repositories that contain multiple distinct first-party concerns, without forcing everything into one noisy graph.

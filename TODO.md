@@ -24,6 +24,9 @@
 - Updated repo-local `graphify-out/README.md` generation to document the higher-level run/update commands
 - Standardized multimodal state handoff directories under `.graphify-state/semantic-prompts/` and `.graphify-state/semantic-results/`
 - Made `finalize-profile` default to the standard `semantic-results/` directory when `--semantic` is omitted
+- Generated HTML by default in the shared profile output builder; retained GraphML as opt-in
+- Escaped script-embedded graph JSON and pinned the interactive viewer dependency with Subresource Integrity
+- Added fail-closed URL validation for DNS failures and non-public resolved addresses; added configurable media download limits
 
 ## Next
 
@@ -95,11 +98,9 @@
   - add a first-class orchestration path for semantic chunk dispatch, result collection, retries, timeout handling, and finalize
   - preserve original graphify extraction logic and assistant-driven semantic model rather than inventing a separate provider client by default
   - now that prompt/result directories are standardized, teach the assistant skills to use them for end-to-end grouped docs/all refreshes without ad hoc temp paths
-- Make viewer generation and access part of the standard workflow
-  - generate `graph.html` by default where feasible for both default and named outputs
+- Reconcile the remaining viewer workflow details
   - keep `graph.graphml` optional
-  - make assistant-facing commands able to refresh HTML outputs as part of normal run/update flows
-  - ensure target-repo usage docs explain how to open and use `graph.html`
+  - verify current target-repo usage docs explain how to open and use `graph.html`
 - Improve cross-profile assistant guidance
   - help assistants combine docs profiles with code profiles when tracing use cases from documentation into implementation
   - consider adding related-profile hints in `index.json` or saved profile metadata
@@ -112,6 +113,10 @@
   - local scratch artifacts like `xllmarioncomply.graphifyprofiles.draft.json` should not be committed
   - consider adding ignore coverage for these kinds of local-only artifacts if they are likely to recur
 - Revert repo-specific integration assumptions that are not part of the core graphify design
+
+- Security follow-up: replace the URL validation-plus-independent-DNS-resolution path with a transport that pins the validated address, and apply equivalent egress controls to `yt-dlp`.
+- Security follow-up: add bounded-workload controls for PDF, Office, image, and transcription processing without changing default graph schemas.
+- Performance follow-up: reuse one root detection pass across grouped profile runs and cache immutable MCP token/search indexes.
 
 - Optional future work: surface named profiles in the higher-level skill command itself, not just `graphify.watch` and `graphify rebuild-code`
 - Optional future work: add profile-aware wiki/serve flows if multi-output repos need deeper assistant routing

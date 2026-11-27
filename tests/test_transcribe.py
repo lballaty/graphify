@@ -10,6 +10,7 @@ import pytest
 from graphify.transcribe import (
     VIDEO_EXTENSIONS,
     build_whisper_prompt,
+    download_audio,
     transcribe,
     transcribe_all,
 )
@@ -25,6 +26,53 @@ def test_video_extensions_set():
     assert ".wav" in VIDEO_EXTENSIONS
     assert ".mov" in VIDEO_EXTENSIONS
     assert ".py" not in VIDEO_EXTENSIONS
+
+def test_download_audio_sets_timeout_and_size_cap(tmp_path, monkeypatch):
+    from graphify import security
+
+    public_info = (2, 1, 6, "", ("93.184.216.34", 0))
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args: [public_info])
+    captured = {}
+
+    class FakeYoutubeDL:
+        def __init__(self, options):
+            captured.update(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=True):
+            assert url == "https://www.youtube.com/watch?v=abc"
+            assert download is True
+            # Simulate yt-dlp producing its requested m4a output.
+            template = captured["outtmpl"].replace("%(ext)s", "m4a")
+            Path(template).write_bytes(b"audio")
+            return {"ext": "m4a"}
+
+    monkeypatch.setattr("graphify.transcribe._get_yt_dlp", lambda: type("YtDlp", (), {"YoutubeDL": FakeYoutubeDL}))
+    result = download_audio("www.youtube.com/watch?v=abc", tmp_path)
+    assert result.exists()
+    assert captured["socket_timeout"] == 30
+    assert captured["max_filesize"] == 1_073_741_824
+    assert captured["noplaylist"] is True
+
+def test_download_audio_rejects_disallowed_url_before_loading_downloader(tmp_path, monkeypatch):
+    def unexpected_loader():
+        raise AssertionError("yt-dlp must not load for a disallowed URL")
+
+    monkeypatch.setattr("graphify.transcribe._get_yt_dlp", unexpected_loader)
+    with pytest.raises(ValueError, match="only http and https"):
+        download_audio("file:///etc/passwd", tmp_path)
+
+def test_download_size_limit_must_be_positive(monkeypatch):
+    from graphify.transcribe import _max_video_bytes
+
+    monkeypatch.setenv("GRAPHIFY_MAX_VIDEO_BYTES", "0")
+    with pytest.raises(ValueError, match="positive integer"):
+        _max_video_bytes()
 
 
 # ---------------------------------------------------------------------------

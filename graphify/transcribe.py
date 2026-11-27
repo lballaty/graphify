@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from graphify.security import validate_url
+
 
 VIDEO_EXTENSIONS = {'.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v', '.mp3', '.wav', '.m4a', '.ogg'}
 URL_PREFIXES = ('http://', 'https://', 'www.')
@@ -12,6 +14,7 @@ URL_PREFIXES = ('http://', 'https://', 'www.')
 _DEFAULT_MODEL = "base"
 _TRANSCRIPTS_DIR = "graphify-out/transcripts"
 _FALLBACK_PROMPT = "Use proper punctuation and paragraph breaks."
+_DEFAULT_MAX_VIDEO_BYTES = 1_073_741_824  # 1 GiB
 
 
 def _model_name() -> str:
@@ -42,7 +45,26 @@ def _get_yt_dlp():
 
 def is_url(path: str) -> bool:
     """Return True if the string looks like a URL rather than a file path."""
-    return any(path.startswith(p) for p in URL_PREFIXES)
+    return path.lower().startswith(URL_PREFIXES)
+
+
+def _normalize_media_url(url: str) -> str:
+    if url.lower().startswith("www."):
+        return "https://" + url
+    return url
+
+
+def _max_video_bytes() -> int:
+    raw = os.environ.get("GRAPHIFY_MAX_VIDEO_BYTES")
+    if raw is None:
+        return _DEFAULT_MAX_VIDEO_BYTES
+    try:
+        limit = int(raw)
+    except ValueError as exc:
+        raise ValueError("GRAPHIFY_MAX_VIDEO_BYTES must be a positive integer.") from exc
+    if limit < 1:
+        raise ValueError("GRAPHIFY_MAX_VIDEO_BYTES must be a positive integer.")
+    return limit
 
 
 def download_audio(url: str, output_dir: Path) -> Path:
@@ -51,6 +73,8 @@ def download_audio(url: str, output_dir: Path) -> Path:
     Returns the path to the downloaded audio file (.m4a or .opus).
     Uses cached file if already downloaded.
     """
+    url = _normalize_media_url(url)
+    validate_url(url)
     yt_dlp = _get_yt_dlp()
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -72,6 +96,8 @@ def download_audio(url: str, output_dir: Path) -> Path:
         'quiet': True,
         'no_warnings': True,
         'noplaylist': True,
+        'socket_timeout': 30,
+        'max_filesize': _max_video_bytes(),
         'postprocessors': [],  # no ffmpeg needed — use native audio
     }
 
@@ -130,7 +156,7 @@ def transcribe(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if is_url(str(video_path)):
-        audio_path = download_audio(str(video_path), out_dir / "downloads")
+        audio_path = download_audio(_normalize_media_url(str(video_path)), out_dir / "downloads")
     else:
         audio_path = Path(video_path)
 

@@ -2,6 +2,30 @@
 
 Full release notes with details on each version: [GitHub Releases](https://github.com/safishamsi/graphify/releases)
 
+## 0.3.33
+
+- Add: Google Antigravity (`agy`) skill installation target.
+
+## 0.3.32
+
+- Add: Hermes skill installation target.
+
+## 0.3.31
+
+- Fix: Objective-C call edges and scope-aware call resolution to reduce false call relationships.
+
+## 0.3.30
+
+- Docs: deduplicate assistant skill instructions and add manifest-once guidance for semantic extraction.
+
+## Unreleased
+
+- Security: escape HTML-significant characters in JSON embedded in the graph viewer's script blocks, preventing stored `</script>` injection from graph content.
+- Security: pin the vis-network viewer asset to version 10.1.5 and verify it with a SHA-384 Subresource Integrity hash.
+- Security: URL validation rejects embedded credentials, fails closed on DNS errors, and blocks non-public DNS results; video URL downloads now validate their URL and have configurable size and socket-time limits.
+- Fix: render graphs containing only isolated nodes without dividing by zero.
+- Maintenance: add regression coverage for script-block injection, viewer integrity metadata, URL validation, and video download limits.
+
 ## 0.3.29 (2026-04-10)
 
 - Add: video and audio corpus support — drop `.mp4`, `.mp3`, `.wav`, `.mov`, `.webm`, `.m4a`, `.ogg`, `.mkv`, `.avi`, `.m4v` files into any corpus and graphify transcribes them with faster-whisper before extraction

@@ -1,6 +1,6 @@
 # Architecture
 
-graphify is a Claude Code skill backed by a Python library. The skill orchestrates the library; the library can be used standalone.
+Graphify is a Python library and CLI exposed through skills for multiple coding assistants. Tree-sitter parsers extract code structure, NetworkX builds and clusters the graph, and assistant/model workflows provide semantic extraction for non-code material. Optional integrations include MCP over stdio, local watching, URL/media ingestion, and Neo4j export or push.
 
 ## Pipeline
 
@@ -8,7 +8,7 @@ graphify is a Claude Code skill backed by a Python library. The skill orchestrat
 detect()  →  extract()  →  build_graph()  →  cluster()  →  analyze()  →  report()  →  export()
 ```
 
-Each stage is a single function in its own module. They communicate through plain Python dicts and NetworkX graphs - no shared state, no side effects outside `graphify-out/`.
+The core extraction and graph stages communicate through plain Python dicts and NetworkX graphs. They persist graphs, reports, caches, manifests, and profile state under the target's `graphify-out/`; installer and ingestion commands also write to the locations the user explicitly selects.
 
 ## Module responsibilities
 
@@ -22,11 +22,15 @@ Each stage is a single function in its own module. They communicate through plai
 | `report.py` | `render_report(G, analysis)` | graph + analysis → GRAPH_REPORT.md string |
 | `export.py` | `export(G, out_dir, ...)` | graph → Obsidian vault, graph.json, graph.html, graph.svg |
 | `index.py` | `register_graph_output(...)` | graph output dir → multi-graph index entry for profile/variant discovery |
+| `profiles.py` | `load_graph_profiles(...)` | target root → validated named profile definitions |
+| `discover.py` | `discover_profiles(...)` | target root → deterministic profile proposal and existing Graphify state |
+| `pipeline.py` | profile pipeline helpers | detection → structural/semantic merge → shared graph outputs |
+| `multimodal.py` | `prepare_profile_run / finalize_profile_run` | named profile → prompt/state artifacts or finalized outputs |
 | `ingest.py` | `ingest(url, ...)` | URL → file saved to corpus dir |
 | `cache.py` | `check_semantic_cache / save_semantic_cache` | files → (cached, uncached) split |
-| `security.py` | validation helpers | URL / path / label → validated or raises |
+| `security.py` | validation helpers | URL / graph path / label → validated or raises |
 | `validate.py` | `validate_extraction(data)` | extraction dict → raises on schema errors |
-| `serve.py` | `start_server(graph_path)` | graph file path → MCP stdio server |
+| `serve.py` | `serve(graph_path)` | graph file path → MCP stdio server |
 | `watch.py` | `watch(root, flag_path)` | directory → writes flag file on change |
 | `benchmark.py` | `run_benchmark(graph_path)` | graph file → corpus vs subgraph token comparison |
 
@@ -65,21 +69,24 @@ Every extractor returns:
 
 ## Security
 
-All external input passes through `graphify/security.py` before use:
+The security helpers cover the URL fetch, MCP graph path, and display-label boundaries:
 
 - URLs → `validate_url()` (http/https only) + `_NoFileRedirectHandler` (blocks file:// redirects)
 - Fetched content → `safe_fetch()` / `safe_fetch_text()` (size cap, timeout)
 - Graph file paths → `validate_graph_path()` (must resolve inside `graphify-out/`)
-- Node labels → `sanitize_label()` (strips control chars, caps 256 chars, HTML-escapes)
+- Node labels → `sanitize_label()` (strips control chars, caps 256 chars; HTML sinks escape separately)
+- Embedded HTML graph data → script-safe JSON escaping; vis-network asset pinned with SRI
+
+These helpers do not establish data classification, tenant isolation, prompt-injection safety, or service authentication. The URL validator also cannot prevent DNS rebinding because urllib resolves hostnames again while connecting; `yt-dlp` uses a separate network stack. See `SECURITY.md` for current limits and the deployment requirements.
 
 See `SECURITY.md` for the full threat model.
 
 ## Testing
 
-One test file per module under `tests/`. Run with:
+The test suite is organized by feature areas under `tests/`. Run with:
 
 ```bash
 pytest tests/ -q
 ```
 
-All tests are pure unit tests - no network calls, no file system side effects outside `tmp_path`.
+Most tests use temporary directories and mocked network access. Tests that exercise installer or download boundaries should continue to mock external side effects; a passing unit suite is not a security certification.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -405,8 +406,9 @@ def build_graph_outputs(
         try:
             to_html(G, communities, str(out / "graph.html"), community_labels=labels or None)
             html_written = True
-        except ValueError:
+        except ValueError as exc:
             html_written = False
+            print(f"[graphify] HTML visualization omitted: {exc}", file=sys.stderr)
     if write_graphml:
         to_graphml(G, communities, str(out / "graph.graphml"))
 

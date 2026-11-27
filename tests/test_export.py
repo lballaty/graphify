@@ -125,3 +125,34 @@ def test_to_html_contains_nodes_and_edges():
         content = out.read_text()
         assert "RAW_NODES" in content
         assert "RAW_EDGES" in content
+
+def test_to_html_escapes_script_breakout_in_graph_data():
+    G = build_from_json({
+        "nodes": [
+            {
+                "id": "hostile",
+                "label": "</script><script>window.pwned=1</script>",
+                "file_type": "document",
+            },
+        ],
+        "edges": [],
+    })
+    communities = cluster(G)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "graph.html"
+        to_html(G, communities, str(out))
+        content = out.read_text()
+        data_script = content.split("const RAW_NODES = ", 1)[1].split(";\nconst RAW_EDGES", 1)[0]
+        assert "</script>" not in data_script
+        assert "\\u003c/script\\u003e" in data_script
+        assert "<script>window.pwned=1</script>" not in content
+
+def test_to_html_pins_viewer_asset_with_integrity():
+    G = make_graph()
+    communities = cluster(G)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "graph.html"
+        to_html(G, communities, str(out))
+        content = out.read_text()
+        assert "vis-network@10.1.5/standalone/umd/vis-network.min.js" in content
+        assert "integrity=\"sha384-GtjYkhwhAE+SrjDGQbQux3taYY5IiPH6XHwwKXF+WdyoI1hp193Dg+3BoQDfF7VH\"" in content

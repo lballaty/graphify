@@ -26,6 +26,11 @@ jobs:
           pip install -e ".[mcp,pdf,watch]"
           pip install pytest
 
+      - name: Audit declared base dependencies
+        run: |
+          pip install pip-audit
+          python -m pip_audit --strict .
+
       - name: Run tests
         run: |
           python -m pytest tests/ -q --tb=short
