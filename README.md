@@ -1,5 +1,7 @@
 # graphify
 
+Security and deployment requirements: [SECURITY.md](SECURITY.md). The policy describes required controls and open evidence; it is not a claim of completed compliance.
+
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md) | [한국어](README.ko-KR.md)
 
 [![CI](https://github.com/safishamsi/graphify/actions/workflows/ci.yml/badge.svg?branch=v3)](https://github.com/safishamsi/graphify/actions/workflows/ci.yml)

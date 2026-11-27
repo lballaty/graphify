@@ -1,5 +1,27 @@
 # Security Policy
 
+## Deployment security and assurance requirements
+
+These are acceptance requirements for deployments that process protected data. They describe controls and evidence to establish for the actual deployment; they do not claim that Graphify currently implements every control or complies with any particular law, standard, certification or accreditation. Deployments spanning the USA, UK, EU or other jurisdictions must identify and assess the obligations that apply to their data, sector and hosting context.
+
+Before protected use, document the deployment owner, human and service principals, tenants, data classes and purposes, jurisdictions, hosting and processors, applicable obligations, control mapping and required approvals. Unresolved material requirements must block the affected capability. Risk exceptions must be explicit, scoped, time-limited and reviewed; they cannot waive legal or contractual obligations.
+
+The baseline requirements are:
+
+- Classify and minimize data from ingestion through derived graphs. Define residency, transfer, retention, deletion, logging and backup handling, including how deletion applies to caches, exports and restored backups.
+- Authenticate human and service principals; enforce least privilege, tenant isolation, revocation, protected secrets and managed keys. A network location, shared header or model instruction is not an authorization boundary.
+- Enforce prompt-injection, retrieval-integrity, output-handling, tool-authority and egress controls outside the model. Untrusted content cannot grant permissions; protected actions fail closed when identity, policy or required dependencies cannot be verified.
+- Pin and track dependencies, record provenance and integrity, and test adverse paths in the deployed configuration. Maintain evidence for isolation, revocation, deletion, dependency failures, incident response and recovery.
+- Maintain a control and evidence register with an owner, applicability, implementation status, tested revision and configuration, results and open gaps. Documentation or a passing health check alone is not proof of a control.
+
+### Graphify scope and evidence
+
+Graphify processes source code and documents, can ingest user-supplied URLs and media, creates derived graphs and reports, can support assistant-driven semantic extraction, and provides HTML and MCP outputs. Treat source files, media, graph labels and supplied semantic data as untrusted. Preserve source scope and provenance in derived outputs. HTML escaping and text formatting do not prevent prompt injection; the consuming runtime must enforce tool authority and egress independently.
+
+For each deployment, verify path confinement, parser and download workload bounds, URL and redirect handling, safe HTML output, and output schemas. Local CLI and stdio use do not provide tenant isolation on a shared host. Integrations should pin a compatible Graphify revision and profile schema.
+
+A targeted review dated 8 September 2026 examined CLI, profile and integration contracts. It was not a full repository security audit; graph generation, ingestion, model invocation and provider test suites were not run. Revalidate its conclusions against the exact source revision and deployed configuration before relying on them.
+
 ## Supported Versions
 
 | Version | Supported |
