@@ -568,7 +568,12 @@ def collect_code_files(
     return sorted(results)
 
 
-def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
+def detect(
+    root: Path,
+    *,
+    follow_symlinks: bool = False,
+    _workload_skips_out: list[dict[str, str]] | None = None,
+) -> dict:
     # Parse every setting before walking or opening a candidate input. An invalid
     # override is a run configuration error, never a per-file skip.
     limits = load_workload_limits()
@@ -583,6 +588,13 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
 
     skipped_sensitive: list[str] = []
     workload_warnings: list[str] = []
+
+    def record_workload_skip(path: Path, message: object) -> None:
+        rendered = str(message)
+        workload_warnings.append(rendered)
+        if _workload_skips_out is not None:
+            _workload_skips_out.append({"path": str(path), "message": rendered})
+
     ignore_patterns = _load_graphifyignore(root)
 
     # Always include graphify-out/memory/ - query results filed back into the graph
@@ -647,7 +659,7 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
         try:
             check_file_bytes(p, limits, budget)
         except WorkloadLimitExceeded as exc:
-            workload_warnings.append(str(exc))
+            record_workload_skip(p, exc)
             continue
 
         ftype = classify_file(p)
@@ -671,9 +683,10 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
                         validate_text=validate_sidecar,
                     )
                     if md_path is None:
-                        workload_warnings.append(
+                        record_workload_skip(
+                            p,
                             f"{p}: Office conversion was unavailable or produced no text; "
-                            "install graphifyy[office] or repair the input."
+                            "install graphifyy[office] or repair the input.",
                         )
                         continue
                     words = accepted_words[0]
@@ -698,7 +711,7 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
             except (WorkloadLimitExceeded, WorkloadProcessingError) as exc:
                 # Rejected inputs never enter the returned files/cache/provider
                 # set, and each failure is surfaced exactly once in warning.
-                workload_warnings.append(str(exc))
+                record_workload_skip(p, exc)
 
     total_files = sum(len(v) for v in files.values())
     needs_graph = total_words >= CORPUS_WARN_THRESHOLD

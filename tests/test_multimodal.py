@@ -117,6 +117,38 @@ def test_incomplete_profile_refresh_preserves_sidecar_graph_report_and_index(tmp
     assert (tmp_path / "graphify-out" / "index.json").read_bytes() == index_before
 
 
+def test_out_of_profile_workload_rejection_does_not_block_complete_refresh(tmp_path):
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {"docs": {"includes": ["docs/**"], "excludes": [], "purpose": "Docs"}}
+    }))
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    guide = docs / "guide.md"
+    guide.write_text("selected profile input\n")
+    prepare_profile_run(tmp_path, profile="docs")
+    semantic = tmp_path / "semantic.json"
+    semantic.write_text(json.dumps({
+        "nodes": [], "edges": [], "hyperedges": [], "input_tokens": 0, "output_tokens": 0,
+    }))
+    finalize_profile_run(
+        tmp_path, profile="docs", semantic_results_path=semantic, write_html=False
+    )
+
+    outside_media = tmp_path / "media" / "outside.png"
+    outside_media.parent.mkdir()
+    outside_media.write_bytes(b"")
+    prepared = prepare_profile_run(tmp_path, profile="docs")
+    detection = json.loads(prepared["detection_path"].read_text())
+    assert detection["files"]["document"] == [str(guide)]
+    assert "Workload skip:" not in (detection.get("warning") or "")
+
+    result = finalize_profile_run(
+        tmp_path, profile="docs", semantic_results_path=semantic, write_html=False
+    )
+    assert result["profile_name"] == "docs"
+    assert (tmp_path / "graphify-out" / "docs" / "graph.json").exists()
+
+
 def test_finalize_profile_run_accepts_chunk_result_list(tmp_path):
     (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
         "profiles": {

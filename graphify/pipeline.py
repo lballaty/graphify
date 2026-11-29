@@ -56,7 +56,12 @@ def detect_for_profile(
     from graphify.profiles import resolve_graph_profile
 
     root_path = Path(root).resolve()
-    detection = detect(root_path, follow_symlinks=follow_symlinks)
+    workload_skips: list[dict[str, str]] = []
+    detection = detect(
+        root_path,
+        follow_symlinks=follow_symlinks,
+        _workload_skips_out=workload_skips,
+    )
 
     include_patterns: list[str] = []
     exclude_patterns: list[str] = []
@@ -76,6 +81,7 @@ def detect_for_profile(
             root=root_path,
             include_patterns=include_patterns,
             exclude_patterns=exclude_patterns,
+            workload_skips=workload_skips,
         )
 
     return {
@@ -95,6 +101,7 @@ def filter_detection_for_profile(
     root: str | Path,
     include_patterns: list[str] | None = None,
     exclude_patterns: list[str] | None = None,
+    workload_skips: list[dict[str, str]] | None = None,
 ) -> dict:
     """Filter a detect() payload down to the files included by a saved profile."""
     from graphify.detect import (
@@ -113,9 +120,15 @@ def filter_detection_for_profile(
     filtered_files: dict[str, list[str]] = {}
     total_words = 0
     workload_warnings: list[str] = []
-    for line in (detection.get("warning") or "").splitlines():
-        if line.startswith("Workload skip:"):
-            workload_warnings.append(line.removeprefix("Workload skip: ").strip())
+    # Root detection warnings are intentionally not copied wholesale. Preserve a
+    # rejection only when its original source path belongs to this profile.
+    for skip in workload_skips or []:
+        path = Path(skip["path"])
+        if exclude_patterns and _matches_patterns(path, root_path, exclude_patterns):
+            continue
+        if include_patterns and not _matches_patterns(path, root_path, include_patterns):
+            continue
+        workload_warnings.append(skip["message"])
 
     for file_type, paths in detection.get("files", {}).items():
         kept: list[str] = []
