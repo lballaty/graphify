@@ -30,6 +30,8 @@
 
 ## Next
 
+- [x] Security follow-up: replace the URL validation-plus-independent-DNS-resolution path with a transport that pins the validated address, and apply equivalent egress controls to `yt-dlp` — completed 2026-11-29.
+
 - Capture current `xLLMArionComply` verification state so the final multimodal pass can resume cleanly
   - finalized usable profiles:
     - `platform-backend`
@@ -114,7 +116,6 @@
   - consider adding ignore coverage for these kinds of local-only artifacts if they are likely to recur
 - Revert repo-specific integration assumptions that are not part of the core graphify design
 
-- Security follow-up: replace the URL validation-plus-independent-DNS-resolution path with a transport that pins the validated address, and apply equivalent egress controls to `yt-dlp`.
 - Security follow-up: add bounded-workload controls for PDF, Office, image, and transcription processing without changing default graph schemas.
 - Performance follow-up: reuse one root detection pass across grouped profile runs and cache immutable MCP token/search indexes.
 

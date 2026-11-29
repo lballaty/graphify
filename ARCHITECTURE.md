@@ -28,7 +28,7 @@ The core extraction and graph stages communicate through plain Python dicts and 
 | `multimodal.py` | `prepare_profile_run / finalize_profile_run` | named profile → prompt/state artifacts or finalized outputs |
 | `ingest.py` | `ingest(url, ...)` | URL → file saved to corpus dir |
 | `cache.py` | `check_semantic_cache / save_semantic_cache` | files → (cached, uncached) split |
-| `security.py` | validation helpers | URL / graph path / label → validated or raises |
+| `security.py` | validation and pinned URL transport | URL / graph path / label → pinned response, validated value, or raises |
 | `validate.py` | `validate_extraction(data)` | extraction dict → raises on schema errors |
 | `serve.py` | `serve(graph_path)` | graph file path → MCP stdio server |
 | `watch.py` | `watch(root, flag_path)` | directory → writes flag file on change |
@@ -71,13 +71,16 @@ Every extractor returns:
 
 The security helpers cover the URL fetch, MCP graph path, and display-label boundaries:
 
-- URLs → `validate_url()` (http/https only) + `_NoFileRedirectHandler` (blocks file:// redirects)
-- Fetched content → `safe_fetch()` / `safe_fetch_text()` (size cap, timeout)
+- URLs → `validate_url()` (http/https only) + pinned transport (captures public DNS answers and connects only to them; validates and repins every redirect)
+- HTTPS → original URL hostname retained for SNI and certificate validation while the socket connects to the captured address
+- Configured proxies → fail closed before network access when a request would use the proxy; `NO_PROXY` bypasses still use the pinned transport
+- Video URLs → Python-version-specific yt-dlp pins and an exclusive Graphify request handler for extractor, follow-up, redirect, manifest, and fragment requests; unsupported versions and active proxy routes fail clearly
+- Fetched content → `safe_fetch()` / `safe_fetch_text()` (decoded-body size cap, timeout, HTTP status handling)
 - Graph file paths → `validate_graph_path()` (must resolve inside `graphify-out/`)
 - Node labels → `sanitize_label()` (strips control chars, caps 256 chars; HTML sinks escape separately)
 - Embedded HTML graph data → script-safe JSON escaping; vis-network asset pinned with SRI
 
-These helpers do not establish data classification, tenant isolation, prompt-injection safety, or service authentication. The URL validator also cannot prevent DNS rebinding because urllib resolves hostnames again while connecting; `yt-dlp` uses a separate network stack. See `SECURITY.md` for current limits and the deployment requirements.
+These helpers do not establish data classification, tenant isolation, prompt-injection safety, or service authentication. Proxy routes are intentionally unsupported until a separately reviewed transport can enforce destination pinning through the proxy. Download size and socket timeout settings do not bound total processing time or memory. See `SECURITY.md` for the threat model and deployment requirements.
 
 See `SECURITY.md` for the full threat model.
 
