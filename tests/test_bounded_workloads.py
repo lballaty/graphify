@@ -105,6 +105,14 @@ def test_text_input_exact_byte_limit_is_included_and_one_over_is_skipped(tmp_pat
     assert "GRAPHIFY_MAX_INPUT_BYTES" in result["warning"]
 
 
+def test_streamed_word_count_matches_split_across_tiny_utf8_chunks(tmp_path):
+    from graphify.detect import count_words
+    content = "alphaß beta\ngamma\tδelta  final"
+    path = tmp_path / "chunked.txt"
+    path.write_text(content, encoding="utf-8")
+    assert count_words(path, limits=WorkloadLimits(max_working_bytes=32)) == len(content.split())
+
+
 def test_pdf_page_limit_exact_and_one_over(tmp_path):
     from pypdf import PdfWriter
 
@@ -179,6 +187,64 @@ def test_office_sidecar_is_atomically_published(tmp_path):
     sidecar = convert_office_file(source, out_dir)
     assert sidecar is not None and "alpha" in sidecar.read_text()
     assert not list(out_dir.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("extension", ["docx", "xlsx"])
+def test_office_validation_failure_preserves_previous_sidecar(tmp_path, extension):
+    pytest.importorskip("docx" if extension == "docx" else "openpyxl")
+    source = tmp_path / f"sample.{extension}"
+    (_docx if extension == "docx" else _xlsx)(source)
+    out_dir = tmp_path / "converted"
+    previous = convert_office_file(source, out_dir)
+    assert previous is not None
+    old = previous.read_bytes()
+    with pytest.raises(WorkloadLimitExceeded):
+        convert_office_file(
+            source, out_dir,
+            validate_text=lambda _text: (_ for _ in ()).throw(WorkloadLimitExceeded("rejected before publish")),
+        )
+    assert previous.read_bytes() == old
+    assert not list(out_dir.glob(".*.tmp"))
+
+
+def test_media_detection_checks_exact_and_one_over_bytes_before_duration(tmp_path, monkeypatch):
+    import types
+    exact = tmp_path / "exact.mp4"
+    over = tmp_path / "over.mp4"
+    exact.write_bytes(b"1234")
+    over.write_bytes(b"12345")
+    monkeypatch.setenv("GRAPHIFY_MAX_LOCAL_MEDIA_BYTES", "4")
+    opened = []
+    def open_media(path, **_kwargs):
+        opened.append(path)
+        return type("C", (), {"duration": 1_000_000, "streams": [], "close": lambda self: None})()
+    monkeypatch.setitem(sys.modules, "av", types.SimpleNamespace(time_base=1_000_000, open=open_media))
+    result = detect(tmp_path)
+    assert str(exact) in result["files"]["video"]
+    assert str(over) not in result["files"]["video"]
+    assert opened == [str(exact)]
+    assert "GRAPHIFY_MAX_LOCAL_MEDIA_BYTES" in result["warning"]
+
+
+def test_detect_deadline_rejects_one_input_then_processes_next(tmp_path, monkeypatch):
+    import graphify.detect as detect_module
+    import graphify.workload_limits as limits_module
+    first = tmp_path / "first.py"
+    second = tmp_path / "second.py"
+    first.write_text("first = 1")
+    second.write_text("second = 2")
+    ticks = iter([0.0, 100.0] + [0.0] * 200)
+    monkeypatch.setattr(limits_module.time, "monotonic", lambda: next(ticks, 100.0))
+    monkeypatch.setattr(
+        detect_module.os,
+        "walk",
+        lambda *_a, **_k: iter([(str(tmp_path), [], ["first.py", "second.py"])]),
+    )
+    monkeypatch.setenv("GRAPHIFY_MAX_PROCESSING_SECONDS", "1")
+    result = detect(tmp_path)
+    assert str(first) not in result["files"]["code"]
+    assert str(second) in result["files"]["code"]
+    assert result["warning"].count("Workload skip:") == 1
 
 
 def test_unknown_or_oversized_image_never_enters_detection_files(tmp_path, monkeypatch):

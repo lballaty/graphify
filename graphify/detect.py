@@ -1,9 +1,11 @@
 # file discovery, type classification, and corpus health checks
 from __future__ import annotations
+import codecs
 import fnmatch
 import json
 import os
 import re
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 
@@ -82,7 +84,8 @@ def _looks_like_paper(path: Path) -> bool:
     """Heuristic: does this text file read like an academic paper?"""
     try:
         # Only scan first 3000 chars for speed
-        text = path.read_text(errors="ignore")[:3000]
+        with path.open("rb") as source:
+            text = source.read(3000).decode(errors="ignore")
         hits = sum(1 for pattern in _PAPER_SIGNALS if pattern.search(text))
         return hits >= _PAPER_SIGNAL_THRESHOLD
     except Exception:
@@ -137,6 +140,8 @@ def extract_pdf_text(
             budget.check_time("before extracting a PDF page")
             text = page.extract_text()
             if text:
+                if pages:
+                    working_bytes += 1
                 working_bytes += len(text.encode("utf-8"))
                 budget.check_working_bytes(working_bytes, "extracted PDF text")
                 pages.append(text)
@@ -334,6 +339,7 @@ def convert_office_file(
     *,
     limits: WorkloadLimits | None = None,
     budget: WorkloadBudget | None = None,
+    validate_text: Callable[[str], None] | None = None,
 ) -> Path | None:
     """Convert a .docx or .xlsx to a markdown sidecar in out_dir.
 
@@ -361,6 +367,8 @@ def convert_office_file(
         content = f"<!-- converted from {path.name} -->\n\n{text}"
         encoded_size = len(content.encode("utf-8"))
         budget.check_working_bytes(encoded_size, "Office sidecar output")
+        if validate_text is not None:
+            validate_text(content)
         budget.check_time("before Office sidecar publication")
         atomic_write_text(out_path, content, budget)
         return out_path
@@ -385,10 +393,26 @@ def count_words(
             return len(docx_to_markdown(path, limits=limits, budget=budget).split())
         if ext == ".xlsx":
             return len(xlsx_to_markdown(path, limits=limits, budget=budget).split())
-        text = path.read_text(errors="ignore")
-        budget.check_working_bytes(len(text.encode("utf-8")), "counted text input")
-        budget.check_time("counting words")
-        return len(text.split())
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
+        words = 0
+        previous_ended_word = False
+        chunk_size = min(64 * 1024, max(1, limits.max_working_bytes // 32))
+        with path.open("rb") as source:
+            while True:
+                raw = source.read(chunk_size)
+                eof = not raw
+                text = decoder.decode(raw, final=eof)
+                if text:
+                    estimate = len(text) * 4
+                    budget.check_working_bytes(estimate, "streamed text word counting")
+                    chunk_words = sum(1 for _ in re.finditer(r"\S+", text))
+                    words += chunk_words
+                    if previous_ended_word and chunk_words and not text[0].isspace():
+                        words -= 1
+                    previous_ended_word = not text[-1].isspace()
+                budget.check_time("counting words")
+                if eof:
+                    return words
     except WorkloadLimitExceeded:
         raise
     except WorkloadProcessingError:
@@ -633,8 +657,18 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
                     # Office files become agent-readable markdown sidecars, but
                     # neither the source nor sidecar is published to detection
                     # until conversion and the bounded word count both succeed.
+                    accepted_words: list[int] = []
+
+                    def validate_sidecar(content: str) -> None:
+                        budget.check_working_bytes(
+                            len(content.encode("utf-8")), "Office output word count"
+                        )
+                        budget.check_time("counting Office output words")
+                        accepted_words.append(sum(1 for _ in re.finditer(r"\S+", content)))
+
                     md_path = convert_office_file(
-                        p, converted_dir, limits=limits, budget=budget
+                        p, converted_dir, limits=limits, budget=budget,
+                        validate_text=validate_sidecar,
                     )
                     if md_path is None:
                         workload_warnings.append(
@@ -642,7 +676,7 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
                             "install graphifyy[office] or repair the input."
                         )
                         continue
-                    words = count_words(md_path, limits=limits, budget=budget)
+                    words = accepted_words[0]
                     files[ftype].append(str(md_path))
                     total_words += words
                     continue
@@ -651,6 +685,10 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
                     # Images are handed to semantic agents/providers later.
                     # Reject unknown or oversized headers before that handoff.
                     validate_image(p, limits, budget)
+
+                if ftype == FileType.VIDEO:
+                    from graphify.transcribe import _probe_media_duration
+                    _probe_media_duration(p, budget, limits)
 
                 words = 0
                 if ftype != FileType.VIDEO:

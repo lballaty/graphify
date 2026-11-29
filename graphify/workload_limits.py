@@ -46,6 +46,7 @@ class WorkloadLimits:
     max_xlsx_chars: int = 20_000_000
     max_image_pixels: int = 40_000_000
     max_media_duration_seconds: int = 240 * 60
+    max_url_download_bytes: int = 1024 * MIB
     max_processing_seconds: int = 900
     max_working_bytes: int = 512 * MIB
 
@@ -56,12 +57,12 @@ def _positive_setting(name: str, default: int, env: dict[str, str]) -> int:
         return default
     if not re.fullmatch(r"[0-9]+", raw):
         raise WorkloadConfigurationError(
-            f"{name} must be a base-10 integer from 1 to {_MAX_SETTING}; got {raw!r}."
+            f"{name} must be a positive integer from 1 to {_MAX_SETTING}; got {raw!r}."
         )
     value = int(raw, 10)
     if value < 1 or value > _MAX_SETTING:
         raise WorkloadConfigurationError(
-            f"{name} must be a base-10 integer from 1 to {_MAX_SETTING}; got {raw!r}."
+            f"{name} must be a positive integer from 1 to {_MAX_SETTING}; got {raw!r}."
         )
     return value
 
@@ -95,6 +96,9 @@ def load_workload_limits(env: dict[str, str] | None = None) -> WorkloadLimits:
         max_image_pixels=_positive_setting("GRAPHIFY_MAX_IMAGE_PIXELS", 40_000_000, values),
         max_media_duration_seconds=_positive_setting(
             "GRAPHIFY_MAX_MEDIA_DURATION_SECONDS", 240 * 60, values
+        ),
+        max_url_download_bytes=_positive_setting(
+            "GRAPHIFY_MAX_VIDEO_BYTES", 1024 * MIB, values
         ),
         max_processing_seconds=_positive_setting(
             "GRAPHIFY_MAX_PROCESSING_SECONDS", 900, values

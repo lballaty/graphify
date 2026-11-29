@@ -143,6 +143,16 @@ def finalize_profile_run(
     detection = json.loads((state_dir / "detection.json").read_text(encoding="utf-8"))
     ast = json.loads((state_dir / "ast.json").read_text(encoding="utf-8"))
 
+    if any(
+        line.startswith("Workload skip:")
+        for line in (detection.get("warning") or "").splitlines()
+    ):
+        raise ValueError(
+            "Profile input refresh was incomplete because one or more inputs exceeded "
+            "workload limits; previous graph outputs were preserved. Rerun after resolving "
+            "the skipped inputs."
+        )
+
     if semantic_results_path is None:
         semantic_input = Path(metadata.get("results_dir") or _semantic_results_dir_for_profile(root_path, profile))
     else:

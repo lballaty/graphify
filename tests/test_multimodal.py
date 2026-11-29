@@ -1,4 +1,5 @@
 import json
+import pytest
 
 from graphify.multimodal import finalize_profile_run, prepare_profile_run
 
@@ -74,6 +75,46 @@ def test_finalize_profile_run_writes_outputs_and_index(tmp_path):
     assert index["graphs"]["docs"]["graph_path"] == "graphify-out/docs/graph.json"
     assert (tmp_path / "graphify-out" / "docs" / "cost.json").exists()
     assert (tmp_path / "graphify-out" / "docs" / "manifest.json").exists()
+
+
+def test_incomplete_profile_refresh_preserves_sidecar_graph_report_and_index(tmp_path, monkeypatch):
+    from graphify.detect import convert_office_file
+    from graphify.workload_limits import WorkloadLimitExceeded
+    from docx import Document
+
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {"docs": {"includes": ["**"], "excludes": [], "purpose": "Docs"}}
+    }))
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    source = docs / "report.docx"
+    document = Document()
+    document.add_paragraph("cached content")
+    document.save(source)
+    good = docs / "later.md"
+    good.write_text("later good input\n")
+
+    prepare_profile_run(tmp_path, profile="docs")
+    semantic = tmp_path / "semantic.json"
+    semantic.write_text(json.dumps({"nodes": [], "edges": [], "hyperedges": [], "input_tokens": 0, "output_tokens": 0}))
+    finalize_profile_run(tmp_path, profile="docs", semantic_results_path=semantic, write_html=False)
+    output_dir = tmp_path / "graphify-out" / "docs"
+    preserved = {name: (output_dir / name).read_bytes() for name in ("graph.json", "GRAPH_REPORT.md")}
+    index_before = (tmp_path / "graphify-out" / "index.json").read_bytes()
+    sidecar = convert_office_file(source, tmp_path / "graphify-out" / "converted")
+    assert sidecar is not None
+    sidecar_before = sidecar.read_bytes()
+
+    monkeypatch.setenv("GRAPHIFY_MAX_DOCX_CHARS", "1")
+    refreshed = prepare_profile_run(tmp_path, profile="docs")
+    refreshed_detection = json.loads(refreshed["detection_path"].read_text())
+    assert str(good) in refreshed_detection["files"]["document"]
+    assert "Workload skip:" in refreshed_detection["warning"]
+    assert sidecar.read_bytes() == sidecar_before
+    with pytest.raises(ValueError, match="refresh was incomplete"):
+        finalize_profile_run(tmp_path, profile="docs", semantic_results_path=semantic, write_html=False)
+    assert {name: (output_dir / name).read_bytes() for name in preserved} == preserved
+    assert (tmp_path / "graphify-out" / "index.json").read_bytes() == index_before
 
 
 def test_finalize_profile_run_accepts_chunk_result_list(tmp_path):

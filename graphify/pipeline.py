@@ -113,6 +113,9 @@ def filter_detection_for_profile(
     filtered_files: dict[str, list[str]] = {}
     total_words = 0
     workload_warnings: list[str] = []
+    for line in (detection.get("warning") or "").splitlines():
+        if line.startswith("Workload skip:"):
+            workload_warnings.append(line.removeprefix("Workload skip: ").strip())
 
     for file_type, paths in detection.get("files", {}).items():
         kept: list[str] = []
@@ -124,7 +127,7 @@ def filter_detection_for_profile(
             if include_patterns and not _matches_patterns(match_path, root_path, include_patterns):
                 continue
             try:
-                words = count_words(match_path)
+                words = 0 if file_type in {"image", "video"} else count_words(match_path)
             except (WorkloadLimitExceeded, WorkloadProcessingError) as exc:
                 workload_warnings.append(str(exc))
                 continue

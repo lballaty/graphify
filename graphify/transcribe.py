@@ -30,7 +30,6 @@ URL_PREFIXES = ('http://', 'https://', 'www.')
 _DEFAULT_MODEL = "base"
 _TRANSCRIPTS_DIR = "graphify-out/transcripts"
 _FALLBACK_PROMPT = "Use proper punctuation and paragraph breaks."
-_DEFAULT_MAX_VIDEO_BYTES = 1_073_741_824  # 1 GiB
 
 
 def _model_name() -> str:
@@ -71,16 +70,7 @@ def _normalize_media_url(url: str) -> str:
 
 
 def _max_video_bytes() -> int:
-    raw = os.environ.get("GRAPHIFY_MAX_VIDEO_BYTES")
-    if raw is None:
-        return _DEFAULT_MAX_VIDEO_BYTES
-    try:
-        limit = int(raw)
-    except ValueError as exc:
-        raise ValueError("GRAPHIFY_MAX_VIDEO_BYTES must be a positive integer.") from exc
-    if limit < 1:
-        raise ValueError("GRAPHIFY_MAX_VIDEO_BYTES must be a positive integer.")
-    return limit
+    return load_workload_limits().max_url_download_bytes
 
 
 def download_audio(
@@ -94,6 +84,7 @@ def download_audio(
     Returns the path to the downloaded audio file (.m4a or .opus).
     Uses cached file if already downloaded.
     """
+    limits = load_workload_limits()
     url = _normalize_media_url(url)
     _validate_url_syntax(url)
     # Fail on an active proxy before loading yt-dlp or resolving the target. A
@@ -133,7 +124,7 @@ def download_audio(
         'no_warnings': True,
         'noplaylist': True,
         'socket_timeout': 30,
-        'max_filesize': _max_video_bytes(),
+        'max_filesize': limits.max_url_download_bytes,
         'postprocessors': [],  # no ffmpeg needed — use native audio
     }
     if budget is not None:
@@ -356,7 +347,7 @@ def transcribe(
             _normalize_media_url(str(video_path)), out_dir / "downloads", budget=budget
         )
         downloaded_size = audio_path.stat().st_size
-        url_limit = _max_video_bytes()
+        url_limit = limits.max_url_download_bytes
         if downloaded_size > url_limit:
             raise WorkloadLimitExceeded(
                 f"{audio_path}: downloaded audio is {downloaded_size} bytes, above the existing "
@@ -423,8 +414,9 @@ def _probe_media_duration(
     try:
         import av
     except ImportError as exc:
-        raise RuntimeError(
-            "Local media duration preflight requires PyAV. Install graphifyy[video]."
+        raise WorkloadLimitExceeded(
+            f"{audio_path}: media duration cannot be established because PyAV is unavailable; "
+            "install graphifyy[video] before processing local media."
         ) from exc
 
     container = None

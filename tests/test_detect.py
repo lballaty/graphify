@@ -219,9 +219,21 @@ def test_detect_includes_video_key(tmp_path):
     assert "video" in result["files"]
 
 
-def test_detect_finds_video_files(tmp_path):
+def test_detect_finds_video_files(tmp_path, monkeypatch):
     """detect() correctly counts video files and does not add them to word count."""
+    import sys
+    import types
+
     (tmp_path / "lecture.mp4").write_bytes(b"fake video data")
+    container = type("Container", (), {
+        "duration": 1_000_000,
+        "streams": [],
+        "close": lambda self: None,
+    })
+    monkeypatch.setitem(
+        sys.modules, "av",
+        types.SimpleNamespace(time_base=1_000_000, open=lambda *_a, **_k: container()),
+    )
     (tmp_path / "notes.md").write_text("# Notes\nSome content here.")
     result = detect(tmp_path)
     assert len(result["files"]["video"]) == 1
@@ -230,9 +242,21 @@ def test_detect_finds_video_files(tmp_path):
     assert result["total_words"] >= 0  # won't crash
 
 
-def test_detect_video_not_in_words(tmp_path):
+def test_detect_video_not_in_words(tmp_path, monkeypatch):
     """Video files do not contribute to total_words."""
+    import sys
+    import types
+
     (tmp_path / "clip.mp4").write_bytes(b"\x00" * 100)
+    container = type("Container", (), {
+        "duration": 1_000_000,
+        "streams": [],
+        "close": lambda self: None,
+    })
+    monkeypatch.setitem(
+        sys.modules, "av",
+        types.SimpleNamespace(time_base=1_000_000, open=lambda *_a, **_k: container()),
+    )
     result = detect(tmp_path)
     # Only video file present — total_words should be 0
     assert result["total_words"] == 0
