@@ -1,0 +1,109 @@
+# File: plans/plan-2026-11-29-pinned-url-transport.yaml
+# Description: Controller-review plan for pinning checked network addresses in URL and media downloads.
+# Author: Libor Ballaty <liborballaty@gmail.com>, with Codex (graphify-lead-92369b)
+# Created: 2026-11-29
+# Status: Draft for global fleet controller review; implementation has not started.
+
+plan:
+  title: >
+    Prevent DNS rebinding in Graphify URL and media downloads while preserving
+    download behavior, TLS identity checks, proxy configuration, and graph outputs.
+
+  goal_validation:
+    - "safe_fetch connects only to a public address captured during validation, including after each redirect; a changed DNS answer cannot redirect the socket to a private address."
+    - "HTTPS validates the original hostname for certificate verification and sends the original Host authority while connecting to the validated address."
+    - "yt-dlp requests, including extractor follow-up requests, redirects, manifests, and media fragments, receive equivalent address checks and pinning through a compatible handler integration."
+    - "Existing safe_fetch and download_audio return contracts, cache paths, media naming, and Graphify graph/report/index output schemas remain unchanged."
+    - "Explicit and environment-configured proxy behavior is preserved or its incompatibility is returned to the controller for a decision; the implementation does not silently bypass proxies or fall back to unpinned requests."
+    - "Regression tests use mocked DNS and local test servers only; no live media download or target repository is needed."
+
+  review_gates:
+    - "Controller reviews the yt-dlp handler integration and supported version range before implementation."
+    - "Controller reviews the proxy behavior decision before implementation if the current transport cannot preserve it safely."
+    - "Do not start implementation until the controller accepts the plan."
+
+  upstream_api_evidence:
+    - "yt-dlp currently defines RequestDirector and RequestHandler abstractions; the handler interface exposes proxy, cookie, timeout, source-address, and certificate-verification settings: https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/networking/common.py"
+    - "YoutubeDL constructs its request director from registered handlers: https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/YoutubeDL.py"
+    - "The implementation must verify the supported installed versions and avoid relying on private registration details without a compatibility test."
+
+  steps:
+    - id: setup-isolated-worktree
+      description: Provision a disposable Graphify worktree and install the optional video stack in an isolated environment.
+      command: >
+        IMPLEMENT: Use the create-worktree skill to provision a sibling worktree
+        named graphify-pinned-transport on branch fix/pinned-url-transport from v3.
+        In that worktree create .venv-network and install Graphify with the video
+        extra plus pytest and pip-audit. Do not copy target repository data into it.
+      validation: .venv-network/bin/python -m pip show yt-dlp
+      depends_on: []
+      fatal_on_failure: true
+
+    - id: inspect-network-contracts
+      description: Confirm Graphify's current URL, redirect, proxy, and yt-dlp integration contracts and record the supported yt-dlp versions.
+      command: >
+        IMPLEMENT: Read graphify/security.py, graphify/transcribe.py, tests/test_security.py,
+        tests/test_transcribe.py, and pyproject.toml. Inspect the installed and supported
+        yt-dlp versions' RequestDirector and RequestHandler construction. Record proxy
+        precedence, TLS hostname verification, redirect handling, manifest/fragment
+        request coverage, and the stable injection point. Do not change code in this step.
+      validation: .venv-network/bin/python -m pip show yt-dlp
+      depends_on: [setup-isolated-worktree]
+      fatal_on_failure: true
+
+    - id: pin-safe-fetch-addresses
+      description: Refactor URL validation and safe_fetch so each request connects only to its validated address set.
+      command: >
+        IMPLEMENT: In graphify/security.py keep validate_url(url) -> str compatible and
+        add an internal resolver that returns the original hostname, port, and validated
+        public addresses. Connect directly to one of those captured addresses without a
+        second target DNS lookup. Preserve the original Host header and TLS SNI/certificate
+        hostname. Re-resolve and pin each redirect target before following it. Reject all
+        non-public answers if any answer is non-public, and preserve current timeout,
+        response-size, HTTP-status, and redirect limits. Preserve proxy semantics safely;
+        if that cannot be done, stop for controller review rather than bypassing the proxy.
+      validation: .venv-network/bin/python -m pytest tests/test_security.py -q
+      depends_on: [inspect-network-contracts]
+      fatal_on_failure: true
+
+    - id: pin-ytdlp-requests
+      description: Route yt-dlp's complete request flow through the validated, address-pinned transport.
+      command: >
+        IMPLEMENT: In graphify/transcribe.py integrate a custom yt-dlp RequestHandler or
+        supported YoutubeDL subclass using the stable extension point confirmed in
+        inspect-network-contracts. Cover extractor follow-up requests, redirects, manifests,
+        and media fragments. Preserve cookies, headers, timeouts, proxy configuration,
+        output template, file-size limits, and cache behavior. If the supported yt-dlp
+        range has no stable injection path, do not silently retain the unpinned path; stop
+        and present the compatibility options to the controller.
+      validation: .venv-network/bin/python -m pytest tests/test_transcribe.py -q
+      depends_on: [pin-safe-fetch-addresses]
+      fatal_on_failure: true
+
+    - id: add-network-regressions
+      description: Prove DNS-rebinding, redirect, proxy, TLS-hostname, and media-handler behavior with local tests.
+      command: >
+        IMPLEMENT: Add tests in tests/test_security.py and tests/test_transcribe.py for
+        multiple DNS answers, DNS answer changes between validation and connect, redirects
+        to private/metadata addresses, public redirects, IPv4/IPv6, original-host TLS
+        verification, configured proxies, and yt-dlp follow-up/fragment requests. Use
+        mocked resolution and local fixtures; do not fetch live media or contact external
+        hosts. Assert existing bytes, output filenames, caching, and output schemas remain
+        compatible.
+      validation: .venv-network/bin/python -m pytest tests/test_security.py tests/test_transcribe.py -q
+      depends_on: [pin-safe-fetch-addresses, pin-ytdlp-requests]
+      fatal_on_failure: true
+
+    - id: verify-docs-and-suite
+      description: Reconcile security documentation and run the complete project verification suite.
+      command: >
+        IMPLEMENT: Update SECURITY.md, ARCHITECTURE.md, and TODO.md to describe the
+        measured transport guarantees, proxy behavior, yt-dlp coverage, and any remaining
+        limitation. Then run the focused tests, complete test suite, dependency audit, and
+        whitespace validation.
+      validation: >
+        .venv-network/bin/python -m pytest tests/ -q --tb=short &&
+        .venv-network/bin/python -m pip_audit --strict . &&
+        git diff --check
+      depends_on: [add-network-regressions]
+      fatal_on_failure: true
