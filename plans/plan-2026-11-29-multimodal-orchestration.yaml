@@ -29,7 +29,9 @@ proposed_workflow:
   dispatch_and_retry:
     - "Use only the active assistant runtime's existing subagent/task mechanism; do not call an external model API or create provider credentials."
     - "Persist an attempt ledger keyed by manifest identity and chunk identity before dispatch. It records attempt IDs/counts, deadlines, and terminal/accepted state, so the two-attempt maximum survives coordinator restarts."
-    - "Set a per-attempt deadline and a maximum number of concurrently dispatched workers. If the runtime cannot cancel or enforce a timeout, stop waiting at the coordinator deadline and quarantine that attempt's staging output; late output cannot be accepted or replace a result. Do not start retries beyond the persisted two-attempt budget."
+    - "Use a 600-second per-attempt coordinator deadline, measured from confirmed dispatch and persisted as an absolute UTC deadline with the attempt record. If the runtime advertises a shorter task deadline, use the shorter of that limit and 600 seconds; never extend the persisted deadline after restart."
+    - "Allow at most 4 live workers per target root across all profiles and coordinator restarts. Enforce this root-wide cap with a shared dispatch ledger and lock at graphify-out/.graphify-state/dispatch-ledger.json; count every dispatched worker until its termination is confirmed, including attempts already marked timed out. The effective cap is the lower of 4 and any smaller runtime concurrency limit. If runtime capacity or an existing worker's liveness cannot be determined after restart, conservatively keep its slot occupied; when that prevents safe dispatch, pause and report the blocked chunks instead of exceeding the cap."
+    - "At the coordinator deadline, mark the attempt timed out and make its staging output ineligible immediately. A worker slot is released only after the runtime confirms termination; a still-running or unobservable worker retains its slot across restart. If the runtime cannot cancel or enforce a timeout, stop waiting at the coordinator deadline, quarantine that attempt's staging output, and do not launch its retry until termination is confirmed and a slot is free. Do not start retries beyond the persisted two-attempt budget."
     - "Give each attempt a unique staging destination. Validate the returned result against the current manifest and chunk input, then atomically promote it to the accepted result path only if that attempt remains eligible. Duplicate submissions are idempotently rejected; late, stale-manifest, and superseded attempts cannot replace an accepted result."
     - "If an attempt fails twice, leave the profile prepared, report failed chunk IDs and reasons, and stop before finalization."
   collect_and_finalize:
@@ -64,7 +66,9 @@ invariants:
   - "An incomplete, timed-out, or invalid run leaves the prior graph, report, sidecars, and index bytes unchanged."
   - "The status surface is read-only and target-root based; no target-repo wrapper or preinstalled Graphify integration is required."
   - "No provider client, API key, model-specific dispatch library, or new graph output format is introduced."
-  - "Deadlines, concurrency and the two-attempt maximum are explicit, bounded and durable across coordinator restarts. If a runtime cannot cancel timed-out work, late results remain quarantined and ineligible."
+  - "The attempt deadline is 600 seconds unless the runtime's advertised per-task limit is shorter; the effective live-worker cap is at most 4 per target root across all profiles and restarts, further reduced by a lower runtime cap."
+  - "A dispatched worker, including one that timed out but is still running or whose state cannot be confirmed, holds a root-wide slot across coordinator restarts. Release the slot only after confirmed termination; pause dispatch rather than infer that an unobservable worker exited."
+  - "The two-attempt maximum, absolute deadline, and live-worker records are durable across coordinator restarts. If a runtime cannot cancel timed-out work, its late results remain quarantined and ineligible."
   - "Carry existing original-path workload rejections through status, dispatch eligibility, and finalization checks; rejected inputs are never dispatched."
   - "Failures are reported by profile and stable chunk identity without hiding the original error."
 
@@ -73,7 +77,8 @@ plan:
     - "A synthetic docs profile can be prepared, identified by manifest/input digests, enumerated, resumed, and finalized only after one accepted result exists for each expected chunk in that same manifest."
     - "Interrupted runs, a changed source with a reused chunk number, duplicate/late attempts, stale manifests, and restart-time retry exhaustion are handled deterministically; late results cannot replace accepted results."
     - "Grouped auto-finalize and directory finalization reject duplicate, flattened, stale, and partial result sets; cache-only/zero-pending runs remain correct. Explicit partial recovery preserves prior complete outputs."
-    - "Fake dispatcher and fake clock tests cover per-attempt deadlines, late success, bounded concurrency, retry exhaustion after restart, and runtime inability to cancel/enforce timeout, with network access denied and no rejected input dispatched."
+    - "With a cap of one, fake dispatcher/fake clock tests prove an attempt that times out but keeps running retains its slot across coordinator restart: a retry and another chunk remain pending until termination is confirmed, peak live workers stays one, late output is ineligible, and the persisted two-attempt budget does not reset."
+    - "Additional fake dispatcher and fake clock cases cover shorter runtime limits, normal timeout/release, retry exhaustion after restart, unknown worker liveness, and no dispatch of rejected inputs. These tests run under explicit network denial for both the CLI entry point and multimodal implementation."
     - "Timeout/invalid-result cases stop before finalization, preserve prior graph/report/sidecar/index bytes, and return actionable stable chunk IDs and reasons."
     - "The same skill workflow is documented for Claude and Codex; both full Python 3.10 and 3.14 suites pass."
   steps:
@@ -97,8 +102,8 @@ plan:
       fatal_on_failure: true
     - id: enforce-resumable-dispatch-limits
       description: Enforce per-attempt deadlines, maximum concurrency and the durable two-attempt budget, including runtimes that cannot cancel timed-out work.
-      command: "Implement dispatch coordination through a fakeable runtime adapter and injected clock; persist deadline/attempt transitions before dispatch and isolate timed-out staging outputs. Carry current workload rejections through the dispatch decision."
-      validation: "Under a network-denial fixture, use a fake dispatcher and fake clock for timeout, late success, max concurrency, retry exhaustion after restart, non-cancellable timeout behavior, and rejected-input non-dispatch."
+      command: "Implement dispatch coordination through a fakeable runtime adapter and injected clock; persist the 600-second deadline, root-wide four-live-worker cap, runtime-lower-limit calculation, attempt transitions and liveness records before dispatch; isolate timed-out staging outputs. Carry current workload rejections through the dispatch decision."
+      validation: "Under explicit network denial, use a fake dispatcher and fake clock with cap=1: worker A attempt 1 times out but remains live, the coordinator restarts, retry A and chunk B are pending, and neither dispatches until A's termination is confirmed. Dispatch retry A as attempt 2, then make it fail and restart again; assert A is exhausted and no A attempt 3 is dispatched, then dispatch B only when the slot is free. Across the sequence assert peak live workers is one and late output from A attempt 1 is ineligible. Also test a runtime-shortened deadline, unavailable liveness (slot retained/dispatch paused), and rejected-input non-dispatch. Extend the network-denial fixture's module allowlist to tests/test_main.py and tests/test_multimodal.py so both graphify.__main__ CLI paths and graphify.multimodal coordination paths are covered."
       depends_on: [bind-manifests-and-atomic-results]
       fatal_on_failure: true
     - id: update-assistant-orchestration
