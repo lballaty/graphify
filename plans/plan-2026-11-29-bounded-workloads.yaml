@@ -1,6 +1,6 @@
 plan_id: graphify-bounded-workloads-2026-11-29
 title: Bound document, image, and transcription workloads
-status: proposed
+status: revised-for-controller-approval
 created: 2026-11-29
 owner: graphify-lead-92369b
 source: TODO.md security follow-up; global-fleet-controller assignment gfc-2026-11-29-graphify-plan-commit
@@ -34,18 +34,107 @@ compatibility_contract:
   - Invalid limit configuration fails clearly at the command boundary rather than silently disabling limits.
   - The defaults and environment-variable names are documented only after confirming they fit the repository's existing benchmark and worked-example corpora.
 
+limits_table_for_approval:
+  policy: >
+    These are proposed per-input ceilings, except where marked per run. They are
+    intentionally conservative for local documents and media. No representative
+    PDF, Office, image, or media samples exist under worked/; existing worked
+    graphs and tests are small code/document examples, so the defaults require
+    controller approval before implementation. All integer overrides are
+    positive base-10 values; malformed, zero, negative, or out-of-range values
+    fail before detection publishes a file list or any parser/provider runs.
+  limits:
+    - resource: Raw input bytes
+      scope: Per input
+      default: 100 MiB for detected files; local audio/video 1 GiB; preserve the existing 1 GiB URL-download limit
+      override: GRAPHIFY_MAX_INPUT_BYTES; GRAPHIFY_MAX_LOCAL_MEDIA_BYTES; existing GRAPHIFY_MAX_VIDEO_BYTES for URL downloads
+      enforcement: Stat before parser, word counter, image provider handoff, or local transcription; reject before appending the file to the detected/pipeline list. Check Office archive expansion separately below.
+      invalid_setting: Abort the run before any parser or provider handoff; name the invalid setting and accepted range.
+    - resource: PDF pages
+      scope: Per PDF input
+      default: 500 pages
+      override: GRAPHIFY_MAX_PDF_PAGES
+      enforcement: Count the page tree before extracting page text; enforce a wall-clock checkpoint before and after page-tree inspection and between page text extractions. Raw input bytes remain capped first.
+      invalid_setting: Abort before PDF parsing begins.
+    - resource: DOCX expansion and extracted content
+      scope: Per DOCX input
+      default: 256 MiB total declared ZIP expansion; 10,000,000 Unicode output characters
+      override: GRAPHIFY_MAX_OFFICE_UNCOMPRESSED_BYTES; GRAPHIFY_MAX_DOCX_CHARS
+      enforcement: Inspect ZIP central-directory sizes before python-docx opens document XML; enforce expanded-byte ceilings, then count paragraph/table characters before adding to output. Cap generated Markdown bytes before atomic sidecar publication.
+      invalid_setting: Abort conversion before a sidecar is created or replaced.
+    - resource: XLSX workbook shape and expansion
+      scope: Per XLSX input; rows and cells are summed across sheets
+      default: 512 MiB total declared ZIP expansion; 100 worksheets; 100,000 rows; 1,000,000 visited cells; 20,000,000 rendered Unicode characters
+      override: GRAPHIFY_MAX_OFFICE_UNCOMPRESSED_BYTES; GRAPHIFY_MAX_XLSX_SHEETS; GRAPHIFY_MAX_XLSX_ROWS; GRAPHIFY_MAX_XLSX_CELLS; GRAPHIFY_MAX_XLSX_CHARS
+      enforcement: Inspect ZIP expansion metadata before openpyxl loads shared strings or worksheet XML; use read-only rows; count every visited row/cell including empty cells; enforce output characters before atomic sidecar publication.
+      invalid_setting: Abort conversion before a sidecar is created or replaced.
+    - resource: Image dimensions
+      scope: Per image input
+      default: 40,000,000 decoded pixels
+      override: GRAPHIFY_MAX_IMAGE_PIXELS
+      enforcement: Parse PNG/JPEG/GIF/WebP headers and SVG dimensions before returning an image path to the semantic queue/provider. Do not decode the full raster in Graphify.
+      unknown_dimensions: Reject the input with one actionable warning; do not hand it to an external provider when dimensions are malformed, unsupported, or absent.
+      invalid_setting: Abort detection before provider handoff.
+    - resource: Media duration
+      scope: Per local or downloaded media input
+      default: 240 minutes; preserve the existing 1 GiB URL-download byte cap and 30-second socket timeout
+      override: GRAPHIFY_MAX_MEDIA_DURATION_SECONDS; existing GRAPHIFY_MAX_VIDEO_BYTES for URL downloads; GRAPHIFY_MAX_LOCAL_MEDIA_BYTES for local media
+      enforcement: Probe with PyAV before loading Whisper or opening a transcript output; enforce byte cap first and deadline checks while consuming transcript segments.
+      unknown_duration: Skip the whole input with one actionable warning when PyAV cannot establish a finite positive duration; do not use stale transcript/cache data as a successful refresh.
+      invalid_setting: Abort before download/transcription starts.
+    - resource: Elapsed processing time
+      scope: Per input, not a run-wide cumulative budget
+      default: 900 seconds
+      override: GRAPHIFY_MAX_PROCESSING_SECONDS
+      enforcement: Monotonic deadline checked before/after opening and expansion, between PDF pages, Office rows/cells, media segments, and before/after output publication. Blocking parser/model library calls are checked immediately after return; they are not forcibly interrupted by Graphify.
+      invalid_setting: Abort before work starts for that input; never interpret invalid values as unlimited.
+    - resource: Materialized working data (memory proxy)
+      scope: Per input
+      default: 512 MiB accounted expanded/decoded/output data; this is not a resident-set-size guarantee
+      override: GRAPHIFY_MAX_WORKING_BYTES
+      enforcement: Account ZIP expansion, rendered text, and estimated decoded image bytes (RGBA width × height × 4) before materialization or handoff; media duration/bytes bound decoded work. The Whisper model and external provider process have fixed/runtime memory outside this accounting.
+      invalid_setting: Abort before parsing or provider handoff.
+    - resource: Process resident memory (RSS)
+      scope: Per process/run
+      default: No portable in-process RSS cap in Graphify
+      override: None; deployment OS/container supervisor only
+      enforcement: "Explicit limitation: input/expansion/pixel/output budgets bound Graphify-controlled workload dimensions but do not guarantee a hard RSS ceiling. Deployments needing a hard process cap must set it in their OS/container supervisor."
+      invalid_setting: Not applicable; Graphify does not accept an RSS-limit setting.
+
+  rejection_and_publication:
+    - "Detection records a decision before appending a file. Rejected paths never reach count_words, semantic cache lookup, parser/extractor, model prompt, image queue, or provider handoff. Emit one concise actionable warning for each rejected input and continue with the next file."
+    - "A forced refresh that rejects an input must not return a cached result as current. Exclude that input's stale cache entry from the new build; preserve the previous complete graph/report/index and any previous transcript/sidecar files if the profile run cannot finish completely."
+    - "Write Office sidecars and transcripts to sibling temporary files, flush/close, then atomically replace only after complete success. On rejection, timeout, or worker failure remove the temporary and leave the prior complete artifact untouched; report the input as skipped/failed, never current."
+    - "For a multi-file batch, reject/skip the whole offending input, warn once, and continue processing later inputs. A per-file timeout or parser failure follows the same path; it must not abort unrelated inputs."
+
+hermetic_test_contract:
+  command: >
+    .venv-network/bin/python -m pytest tests/test_bounded_workloads.py
+    tests/test_detect.py tests/test_transcribe.py
+    tests/test_multimodal.py::test_finalize_profile_run_writes_outputs_and_index
+    tests/test_export.py tests/test_report.py tests/test_index.py
+    tests/test_pipeline.py -q --tb=short
+  environment: Synthetic tiny files, lowered limits, controlled monotonic clock, temporary outputs, local parser/provider/probe fakes, and a guard that rejects any non-local socket connection; no model credentials, network fetch, or generated target-repo corpus.
+  required_assertions:
+    - Exact-limit acceptance and one-over whole-input rejection for every numeric control.
+    - A deterministic timeout/worker fixture proves bounded termination, one actionable warning, and successful processing of the following input.
+    - DOCX and XLSX zip-expansion, content, atomic-sidecar, and independent boundary cases are exercised separately.
+    - Unknown/corrupt media duration and unknown image dimensions are rejected before model/provider handoff.
+    - Forced refresh with an over-limit cached input excludes stale cache data and does not publish stale graph/report/index artifacts as current.
+    - In-limit extraction of representative inputs is byte-identical; graph fields, relationships, report sections, index entries, profile paths, media filenames/bytes, and cache assertions match existing fixtures/contracts.
+  dependency_audit: Run `pip-audit` separately from the hermetic test command; dependency installation/auditing is not evidence that tests are offline.
+
 proposed_controls_for_review:
-  - "Common input byte ceiling checked before parsing PDFs, Office files, images, and local media; retain GRAPHIFY_MAX_VIDEO_BYTES compatibility for URL downloads."
-  - "PDF page ceiling, checked before page text extraction."
-  - "Office worksheet/row/cell ceilings, checked while streaming read-only workbook rows and before generating a sidecar."
-  - "Image decoded-pixel ceiling enforced at the actual image load/provider boundary; if Graphify delegates decoding to an external agent provider, report the limit and provide the validation signal without claiming to control remote decoding."
-  - "Transcription duration ceiling for local media and downloaded media, implemented with an already-available or optional probe; determine behavior for unknown duration and missing probe before coding."
-  - "Optional aggregate per-run budget only if the current runner exposes a reliable shared accounting point; otherwise leave it for a separate follow-up rather than adding inconsistent counters."
+  - "Apply the limits_table_for_approval before the file enters parser, cache, image/provider, or transcription handoff; preserve the existing detected-file return shape and report per-input warnings at the CLI boundary."
+  - "Reject Office ZIP bombs using declared uncompressed sizes before opening parser libraries, then enforce row/content/output counters during read-only conversion."
+  - "Image dimensions are checked from file headers; Graphify cannot cap the external provider's own memory after handoff, so unknown dimensions fail closed and the provider limitation is documented."
+  - "Use PyAV, which is installed with the existing faster-whisper video extra, to probe media duration; missing probe or unknown duration skips that input with a warning before Whisper starts."
+  - "Use cooperative monotonic deadlines and accounted materialized-data limits; explicitly document that Graphify does not provide a portable hard kill or RSS ceiling and deployments needing those controls must use an OS/container supervisor."
 
 review_gates:
-  - "Controller reviews proposed defaults, environment-variable names, over-limit skip/warning behavior, and media-duration probing before implementation."
-  - "Controller confirms that documented limits describe actual enforcement, especially for images passed to external model providers."
-  - "Do not start implementation until the controller accepts the plan."
+  - "Submit this limits table and rejection/publication behavior to the controller for explicit approval before implementation. Do not start implementation before that approval."
+  - "After approval, do not request a second plan review unless the limits or rejection behavior change materially."
+  - "Documentation must distinguish cooperative deadlines and materialized-data budgets from hard process RSS/time limits, and must state provider-side image processing limitations."
 
 steps:
   - id: map-real-consumers-and-baselines
@@ -55,8 +144,11 @@ steps:
       graphify/transcribe.py, their CLI/profile callers, and the relevant tests.
       Identify the real local versus provider-side image decoding boundary,
       repeated extraction/counting calls, optional media tooling, and all warning
-      paths. Capture current extraction text and output keys for representative
-      in-limit PDF, DOCX, XLSX, image, and transcription fixtures. No code changes.
+      paths. Capture current extraction text and output keys using synthetic
+      temporary PDF, DOCX, XLSX, image, and media fixtures (no target corpus).
+      Graphify delegates image interpretation to an external agent/provider; it
+      can validate dimensions before handoff but cannot cap the provider process.
+      No code changes.
     validation: Existing focused tests pass and the recorded fixture outputs and schemas are stable.
     depends_on: []
     fatal_on_failure: true
@@ -64,14 +156,11 @@ steps:
   - id: choose-resource-ceilings
     description: Select documented defaults and configuration semantics using repository examples and measured cost behavior.
     command: >
-      IMPLEMENT: Propose conservative ceilings for input bytes, PDF pages, Office
-      worksheets/rows/cells, image decoded pixels, and media duration. Validate
-      defaults against worked/ fixtures, existing test fixtures, and current
-      documented use cases. Keep URL download byte limits backward compatible.
-      Define whether unknown media duration is allowed, skipped, or governed by
-      a byte-only fallback. Obtain controller approval for these choices before
-      implementation.
-    validation: A reviewed limits table names each default, override, enforcement point, and unknown-duration behavior.
+      IMPLEMENT: Submit limits_table_for_approval, rejection_and_publication,
+      and hermetic_test_contract for controller approval. Preserve the URL
+      download byte cap. No code changes until the table and fail-closed
+      unknown-metadata policy are approved.
+    validation: Controller approves the explicit table, unknown metadata behavior, and artifact/cache semantics.
     depends_on: [map-real-consumers-and-baselines]
     fatal_on_failure: true
 
@@ -92,24 +181,24 @@ steps:
   - id: add-compatibility-and-resource-regressions
     description: Verify edge cases, error handling, and unchanged agent-visible contracts.
     command: >
-      IMPLEMENT: Add deterministic tests for invalid configuration, exact-limit
-      and one-over-limit inputs, malformed or unknown metadata, sidecar/transcript
-      atomicity, cached media, and continue-on-next-file behavior. Assert the
-      stable graph/report/index/profile schemas and byte-identical representative
-      in-limit extraction text. Use synthetic fixtures; avoid downloading media
-      or adding generated artifacts to tracked example corpora.
-    validation: Focused tests cover every approved limit and unchanged output contracts.
+      IMPLEMENT: Add the assertions in hermetic_test_contract, including the
+      controlled-clock timeout, cache-forced-refresh case, DOCX and XLSX distinct
+      limits, provider rejection, atomic publication, and continue-on-next-file
+      behavior. Use synthetic fixtures; do not add generated artifacts to worked/.
+    validation: The exact hermetic command passes and proves every approved limit plus stable output compatibility.
     depends_on: [implement-preflight-and-bounded-extraction]
     fatal_on_failure: true
 
   - id: reconcile-docs-and-full-verification
     description: Document actual limits and verify dependency and output compatibility.
     command: >
-      IMPLEMENT: Update SECURITY.md, README.md, TODO.md, and canonical usage docs
-      as needed to state defaults, overrides, skip/warning behavior, and any
-      provider-side image or media-probe limitations. Run focused tests, the full
-      test suite, dependency audit, and whitespace checks. Reconcile documentation
-      against measured enforcement before reporting completion.
+      IMPLEMENT: Update SECURITY.md, ARCHITECTURE.md, README.md, TODO.md, and
+      canonical usage docs as needed. Clearly identify hard byte/page/pixel/
+      structure limits, cooperative elapsed checks, the accounted working-data
+      proxy, the absence of a portable RSS cap, skip/warning behavior, and
+      provider-side image limitations. Then run the hermetic test command, full
+      test suite on Python 3.10 and a current Python 3.11+, pip-audit separately,
+      and whitespace checks.
     validation: Full test suite passes, pip-audit is clean, git diff --check passes, and docs match tested behavior.
     depends_on: [add-compatibility-and-resource-regressions]
     fatal_on_failure: true
