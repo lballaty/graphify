@@ -12,22 +12,22 @@ plan:
   goal_validation:
     - "safe_fetch connects only to a public address captured during validation, including after each redirect; a changed DNS answer cannot redirect the socket to a private address."
     - "HTTPS validates the original hostname for certificate verification and sends the original Host authority while connecting to the validated address."
-    - "Supported yt-dlp release for the first implementation is exactly 2026.11.23; declare that tested version in the video extra and fail clearly for any other installed release until it passes the real-downloader compatibility suite."
-    - "Use the tagged 2026.11.23 YoutubeDL.build_request_director integration point to supply only Graphify's policy-enforcing handler; the tagged YoutubeDL.urlopen routes requests through that director. Keep evidence links to the exact upstream tag."
+    - "Preserve Graphify's Python >=3.10 support: on Python 3.10 support yt-dlp 2026.10.21; on Python >=3.11 support yt-dlp 2026.11.23. Reject any other installed release until it passes the real-downloader compatibility suite."
+    - "Use each tagged release's YoutubeDL.build_request_director integration point to supply only Graphify's policy-enforcing handler; both tagged YoutubeDL.urlopen implementations route requests through that director. Keep evidence links to each exact upstream tag."
     - "Existing safe_fetch and download_audio return contracts, cache paths, media naming, and Graphify graph/report/index output schemas remain unchanged."
     - "Proxy behavior is explicit and tested: direct requests use the pinned handler; explicit or environment-configured proxy requests fail before network I/O unless an approved pinned-proxy mode proves the proxy route and destination policy; no-proxy bypass entries use the direct pinned handler only when that matches yt-dlp precedence. Never silently bypass a proxy or retry unpinned."
     - "Focused networking tests use fake DNS, local HTTP/TLS/proxy fixtures, and an outbound-network guard; no public hostname is resolved and no live media download is used."
 
   review_gates:
-    - "Controller's 2026-11-29 11:15 UTC review is incorporated. Implement the named release/integration, proxy outcomes, offline tests, and output evidence below; seek another controller review only if supported versions, proxy behavior, or scope changes."
-    - "Any proxy behavior that cannot satisfy the matrix must fail closed and be reported for controller decision before expanding support."
+    - "Controller's 2026-11-29 11:15 UTC review is incorporated. Preserve Python 3.10 by supporting the two named yt-dlp releases conditionally; obtain controller agreement on the unsupported configured-proxy outcome before implementation."
+    - "Any proxy behavior that cannot satisfy the matrix must fail closed; do not build until the controller accepts that compatibility decision."
 
   upstream_api_evidence:
-    - "The supported release is yt-dlp 2026.11.23, published 2026-11-23: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23"
-    - "In that exact tag, YoutubeDL.build_request_director creates a RequestDirector and adds the supplied handler classes; YoutubeDL._request_director calls this method: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/yt_dlp/YoutubeDL.py#L3998-L4033"
-    - "In that exact tag, YoutubeDL.urlopen sends requests through self._request_director.send(req): https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/yt_dlp/YoutubeDL.py#L3939-L3959"
-    - "The RequestHandler contract and RequestDirector.add_handler/send behavior are defined in the same tag: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/yt_dlp/networking/common.py#L1463-L1601"
-    - "The tagged source identifies an integration point; focused tests must still prove the real Graphify downloader uses the handler for every supported request flow."
+    - "yt-dlp 2026.10.21 requires Python >=3.10 and is the supported Python 3.10 release: https://github.com/yt-dlp/yt-dlp/blob/2026.10.21/pyproject.toml#L14-L17"
+    - "yt-dlp 2026.11.23 requires Python >=3.11: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/pyproject.toml#L14-L17"
+    - "In 2026.10.21, YoutubeDL.build_request_director constructs the director and _request_director calls it: https://github.com/yt-dlp/yt-dlp/blob/2026.10.21/yt_dlp/YoutubeDL.py#L4000-L4035; urlopen dispatches through the director: https://github.com/yt-dlp/yt-dlp/blob/2026.10.21/yt_dlp/YoutubeDL.py#L3941-L3960"
+    - "In 2026.11.23, YoutubeDL.build_request_director constructs the director and _request_director calls it: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/yt_dlp/YoutubeDL.py#L3998-L4033; urlopen dispatches through the director: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/yt_dlp/YoutubeDL.py#L3939-L3959"
+    - "Each tag's RequestHandler contract and RequestDirector.add_handler/send behavior must be checked against its exact source tag; focused tests must prove the real Graphify downloader uses the handler for every supported request flow."
 
   supported_transport_matrix:
     - mode: "No proxy configured"
@@ -38,7 +38,7 @@ plan:
       expected: "Apply yt-dlp's verified precedence, then the same explicit-proxy outcome; unsupported routing fails before network I/O. No direct retry."
     - mode: "NO_PROXY/no_proxy bypass-listed destination"
       expected: "Follow yt-dlp's verified bypass precedence and use the direct pinned handler only for the bypassed destination; otherwise apply the configured-proxy outcome."
-    - mode: "External downloader, alternate handler backend, unsupported scheme, or yt-dlp version other than 2026.11.23"
+    - mode: "External downloader, alternate handler backend, unsupported scheme, or yt-dlp version not matching the Python-specific supported release"
       expected: "Reject clearly before network I/O; never fall back to an unpinned handler."
 
   steps:
@@ -57,13 +57,14 @@ plan:
       description: Confirm Graphify's URL, redirect, and proxy contracts against the named yt-dlp release.
       command: >
         IMPLEMENT: Read graphify/security.py, graphify/transcribe.py, tests/test_security.py,
-        tests/test_transcribe.py, and pyproject.toml. Install exactly yt-dlp==2026.11.23.
-        Inspect the tagged YoutubeDL.build_request_director and urlopen implementations.
-        Record direct/explicit/environment proxy precedence including NO_PROXY, TLS
-        hostname verification, redirect handling, manifest/fragment requests, external
-        downloader behavior, and the stable subclass integration point. Do not change
+        tests/test_transcribe.py, and pyproject.toml. Preserve Graphify's requires-python
+        >=3.10 by installing exactly yt-dlp==2026.10.21 on Python 3.10 and exactly
+        yt-dlp==2026.11.23 on Python >=3.11. Inspect both tags' YoutubeDL director and
+        networking handler code. Record direct/explicit/environment proxy precedence
+        including NO_PROXY, TLS hostname verification, redirects, manifests/fragments,
+        external downloader behavior, and the shared subclass integration. Do not change
         code in this step.
-      validation: .venv-network/bin/python -c "import yt_dlp; assert yt_dlp.version.__version__ == '2026.11.23'"
+      validation: Run the version and integration checks on Python 3.10 and 3.11+; each reports the exact expected yt-dlp release.
       depends_on: [setup-isolated-worktree]
       fatal_on_failure: true
 
@@ -86,10 +87,11 @@ plan:
       description: Route yt-dlp's complete request flow through the validated, address-pinned transport.
       command: >
         IMPLEMENT: In graphify/transcribe.py add a Graphify YoutubeDL subclass overriding
-        build_request_director for exactly yt-dlp 2026.11.23 and install only the
-        address-pinning handler. Declare the supported release in pyproject.toml's video
-        extra and reject any other runtime version, unsupported external downloader,
-        handler mode, or scheme before network I/O. Cover extractor follow-up requests,
+        build_request_director for exactly yt-dlp 2026.10.21 on Python 3.10 and
+        2026.11.23 on Python >=3.11, and install only the address-pinning handler.
+        Declare both conditional releases in pyproject.toml's video and all extras and
+        reject any other runtime version, unsupported external downloader, handler mode,
+        or scheme before network I/O. Cover extractor follow-up requests,
         redirects, manifests, and fragments. Preserve cookies, headers, timeouts, current
         output template, file-size cap, and cache behavior. Enforce the proxy matrix above;
         never retry direct or unpinned after a proxy/handler error.
