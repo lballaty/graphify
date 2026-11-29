@@ -81,7 +81,7 @@ def test_main_discover_profiles_prints_existing_state(tmp_path, monkeypatch, cap
 
     captured = capsys.readouterr()
     # Human guidance goes to stderr; stdout must stay clean JSON for machine
-    # consumers (aidevops parses discover-profiles stdout as a single object).
+    # downstream consumers parse discover-profiles stdout as a single object.
     assert "Found existing saved profiles" in captured.err
     assert "Found existing indexed outputs" in captured.err
     assert "force a full rediscovery" in captured.err

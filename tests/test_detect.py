@@ -72,12 +72,14 @@ def test_classify_md_doc_without_signals(tmp_path):
     assert classify_file(doc) == FileType.DOCUMENT
 
 
-def test_classify_attention_paper():
-    """The real attention paper file should be classified as PAPER."""
-    paper_path = Path("/home/safi/graphify_eval/papers/attention_is_all_you_need.md")
-    if paper_path.exists():
-        result = classify_file(paper_path)
-        assert result == FileType.PAPER
+def test_classify_attention_paper(tmp_path):
+    """A representative attention-paper fixture should be classified as PAPER."""
+    paper_path = tmp_path / "attention_is_all_you_need.md"
+    paper_path.write_text(
+        "# Abstract\n\nWe propose a transformer architecture.\n"
+        "This preprint appeared in proceedings. DOI: 10.1000/example.\n"
+    )
+    assert classify_file(paper_path) == FileType.PAPER
 
 
 def test_graphifyignore_excludes_file(tmp_path):

@@ -1,0 +1,38 @@
+{
+  "public": [
+    ".github/**",
+    ".gitignore",
+    "*.md",
+    "graphify/**",
+    "plans/plan-2026-11-29-pinned-url-transport.yaml",
+    "pyproject.toml",
+    "scripts/**",
+    "tests/**",
+    "worked/example/**",
+    "worked/httpx/**",
+    "worked/mixed-corpus/**"
+  ],
+  "proprietary": [
+    ".publishability.json",
+    "TODO.md",
+    "plans/plan-2026-08-01-graphify-search-accuracy.yaml",
+    "plans/plan-2026-11-29-bounded-workloads.yaml",
+    "worked/karpathy-repos/**"
+  ],
+  "false_positive_allowlist": [
+    {
+      "path": "graphify/export.py",
+      "class": "project-name",
+      "match": "animation",
+      "reason": "Generic graph animation option, not an internal project reference."
+    },
+    {
+      "path": "tests/test_security.py",
+      "class": "email",
+      "match": "password@example.com",
+      "reason": "Reserved example-domain test fixture, not an operator identity."
+    }
+  ],
+  "notes": "Public product-name-only files are public. Internal plans, TODO material, and generated local-path artifacts remain proprietary.",
+  "scanner_limitation": "The current gate checks any match in a public file and does not implement per-match false-positive allowlisting; false_positive_allowlist records approved exceptions for review, but they remain in the gate's residual count."
+}
