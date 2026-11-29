@@ -146,9 +146,13 @@ def _build_pinned_youtube_dl(yt_dlp):
     """Create a YoutubeDL restricted to Graphify's pinned handler and native downloaders."""
     from yt_dlp.networking.common import Features, RequestHandler, Response
     from yt_dlp.networking.exceptions import HTTPError, RequestError
-    from yt_dlp.downloader import get_suitable_downloader
-    from yt_dlp.downloader.external import ExternalFD
-    from yt_dlp.downloader.hls import HlsFD
+    from yt_dlp.downloader import (
+        DashSegmentsFD,
+        F4mFD,
+        HlsFD,
+        HttpFD,
+        get_suitable_downloader,
+    )
     from yt_dlp.dependencies import Cryptodome
 
     expected_version = _expected_yt_dlp_version()
@@ -157,6 +161,11 @@ def _build_pinned_youtube_dl(yt_dlp):
         raise RuntimeError(
             f"Pinned Graphify downloads require yt-dlp {expected_version}; found {actual_version}."
         )
+
+    # Only these reviewed downloaders issue media requests through YoutubeDL's
+    # request director. Other FileDownloader subclasses may still launch a
+    # helper (for example RtmpFD) without inheriting ExternalFD.
+    supported_native_downloaders = (HttpFD, HlsFD, DashSegmentsFD, F4mFD)
 
     class GraphifyPinnedRH(RequestHandler):
         _SUPPORTED_URL_SCHEMES = ("http", "https")
@@ -239,11 +248,12 @@ def _build_pinned_youtube_dl(yt_dlp):
 
         def dl(self, name, info, *args, **kwargs):
             downloader = get_suitable_downloader(info, self.params)
-            if downloader is None or issubclass(downloader, ExternalFD):
+            if downloader not in supported_native_downloaders:
                 name = getattr(downloader, "FD_NAME", "unknown")
                 raise RequestError(
-                    f"Graphify's pinned downloader rejects unsupported yt-dlp downloader {name}; "
-                    "no external or automatic fallback is allowed."
+                    f"Graphify's pinned downloader rejects unreviewed yt-dlp downloader {name}; "
+                    "only reviewed native downloaders are supported and no external or automatic "
+                    "fallback is allowed."
                 )
 
             if issubclass(downloader, HlsFD):
@@ -254,6 +264,7 @@ def _build_pinned_youtube_dl(yt_dlp):
                 manifest_response = self.urlopen(hls._prepare_url(info, info["url"]))
                 try:
                     manifest = manifest_response.read().decode("utf-8", "ignore")
+                    manifest_url = manifest_response.url
                 finally:
                     manifest_response.close()
 
@@ -271,6 +282,9 @@ def _build_pinned_youtube_dl(yt_dlp):
                     )
                 info = dict(info)
                 info["hls_media_playlist_data"] = manifest
+                # HlsFD resolves relative segments against info['url'] when
+                # playlist data is supplied instead of fetched by HlsFD.
+                info["url"] = manifest_url
 
             return super().dl(name, info, *args, **kwargs)
 
