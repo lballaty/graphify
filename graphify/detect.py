@@ -7,6 +7,18 @@ import re
 from enum import Enum
 from pathlib import Path
 
+from graphify.workload_limits import (
+    WorkloadBudget,
+    WorkloadLimitExceeded,
+    WorkloadLimits,
+    atomic_write_text,
+    check_file_bytes,
+    check_limit,
+    load_workload_limits,
+    office_uncompressed_bytes,
+    validate_image,
+)
+
 
 class FileType(str, Enum):
     CODE = "code"
@@ -102,131 +114,277 @@ def classify_file(path: Path) -> FileType | None:
     return None
 
 
-def extract_pdf_text(path: Path) -> str:
+def extract_pdf_text(
+    path: Path,
+    *,
+    limits: WorkloadLimits | None = None,
+    budget: WorkloadBudget | None = None,
+) -> str:
     """Extract plain text from a PDF file using pypdf."""
+    limits = limits or load_workload_limits()
+    budget = budget or WorkloadBudget(path, limits)
     try:
+        check_file_bytes(path, limits, budget)
         from pypdf import PdfReader
         reader = PdfReader(str(path))
+        budget.check_time("opening PDF")
+        page_count = len(reader.pages)
+        check_limit(path, page_count, limits.max_pdf_pages, "GRAPHIFY_MAX_PDF_PAGES", "pages")
         pages = []
+        working_bytes = 0
         for page in reader.pages:
+            budget.check_time("before extracting a PDF page")
             text = page.extract_text()
             if text:
+                working_bytes += len(text.encode("utf-8"))
+                budget.check_working_bytes(working_bytes, "extracted PDF text")
                 pages.append(text)
+            budget.check_time("after extracting a PDF page")
         return "\n".join(pages)
+    except WorkloadLimitExceeded:
+        raise
     except Exception:
         return ""
 
 
-def docx_to_markdown(path: Path) -> str:
+def _append_office_line(
+    path: Path,
+    lines: list[str],
+    line: str,
+    *,
+    char_count: int,
+    byte_count: int,
+    char_limit: int,
+    char_setting: str,
+    expanded_bytes: int,
+    budget: WorkloadBudget,
+) -> tuple[int, int]:
+    separator = 1 if lines else 0
+    new_chars = char_count + len(line) + separator
+    check_limit(path, new_chars, char_limit, char_setting, "rendered characters")
+    new_bytes = byte_count + len(line.encode("utf-8")) + separator
+    budget.check_working_bytes(expanded_bytes + new_bytes, "Office expansion and rendered output")
+    budget.check_time("rendering Office text")
+    lines.append(line)
+    return new_chars, new_bytes
+
+
+def docx_to_markdown(
+    path: Path,
+    *,
+    limits: WorkloadLimits | None = None,
+    budget: WorkloadBudget | None = None,
+) -> str:
     """Convert a .docx file to markdown text using python-docx."""
+    limits = limits or load_workload_limits()
+    budget = budget or WorkloadBudget(path, limits)
     try:
+        check_file_bytes(path, limits, budget)
+        expanded_bytes = office_uncompressed_bytes(
+            path,
+            limits.max_docx_uncompressed_bytes,
+            "GRAPHIFY_MAX_OFFICE_UNCOMPRESSED_BYTES",
+            budget,
+        )
         from docx import Document
-        from docx.oxml.ns import qn
         doc = Document(str(path))
+        budget.check_time("opening DOCX")
         lines = []
+        char_count = 0
+        byte_count = 0
+
+        def append(line: str) -> None:
+            nonlocal char_count, byte_count
+            char_count, byte_count = _append_office_line(
+                path,
+                lines,
+                line,
+                char_count=char_count,
+                byte_count=byte_count,
+                char_limit=limits.max_docx_chars,
+                char_setting="GRAPHIFY_MAX_DOCX_CHARS",
+                expanded_bytes=expanded_bytes,
+                budget=budget,
+            )
+
         for para in doc.paragraphs:
+            budget.check_time("before reading a DOCX paragraph")
             style = para.style.name if para.style else ""
             text = para.text.strip()
             if not text:
-                lines.append("")
+                append("")
                 continue
             if style.startswith("Heading 1"):
-                lines.append(f"# {text}")
+                append(f"# {text}")
             elif style.startswith("Heading 2"):
-                lines.append(f"## {text}")
+                append(f"## {text}")
             elif style.startswith("Heading 3"):
-                lines.append(f"### {text}")
+                append(f"### {text}")
             elif style.startswith("List"):
-                lines.append(f"- {text}")
+                append(f"- {text}")
             else:
-                lines.append(text)
+                append(text)
         # Tables
         for table in doc.tables:
-            rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
-            if not rows:
-                continue
-            header = "| " + " | ".join(rows[0]) + " |"
-            sep = "| " + " | ".join("---" for _ in rows[0]) + " |"
-            lines.extend([header, sep])
-            for row in rows[1:]:
-                lines.append("| " + " | ".join(row) + " |")
+            for row_index, row in enumerate(table.rows):
+                budget.check_time("before reading a DOCX table row")
+                cells = [cell.text.strip() for cell in row.cells]
+                if row_index == 0:
+                    append("| " + " | ".join(cells) + " |")
+                    append("| " + " | ".join("---" for _ in cells) + " |")
+                else:
+                    append("| " + " | ".join(cells) + " |")
         return "\n".join(lines)
+    except WorkloadLimitExceeded:
+        raise
     except ImportError:
         return ""
     except Exception:
         return ""
 
 
-def xlsx_to_markdown(path: Path) -> str:
+def xlsx_to_markdown(
+    path: Path,
+    *,
+    limits: WorkloadLimits | None = None,
+    budget: WorkloadBudget | None = None,
+) -> str:
     """Convert an .xlsx file to markdown text using openpyxl."""
+    limits = limits or load_workload_limits()
+    budget = budget or WorkloadBudget(path, limits)
+    wb = None
     try:
+        check_file_bytes(path, limits, budget)
+        expanded_bytes = office_uncompressed_bytes(
+            path,
+            limits.max_xlsx_uncompressed_bytes,
+            "GRAPHIFY_MAX_OFFICE_UNCOMPRESSED_BYTES",
+            budget,
+        )
         import openpyxl
         wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+        budget.check_time("opening XLSX")
+        check_limit(path, len(wb.sheetnames), limits.max_xlsx_sheets, "GRAPHIFY_MAX_XLSX_SHEETS", "worksheets")
         sections = []
+        row_count = 0
+        cell_count = 0
+        char_count = 0
+        byte_count = 0
+
+        def append(line: str) -> None:
+            nonlocal char_count, byte_count
+            char_count, byte_count = _append_office_line(
+                path,
+                sections,
+                line,
+                char_count=char_count,
+                byte_count=byte_count,
+                char_limit=limits.max_xlsx_chars,
+                char_setting="GRAPHIFY_MAX_XLSX_CHARS",
+                expanded_bytes=expanded_bytes,
+                budget=budget,
+            )
+
         for sheet_name in wb.sheetnames:
+            budget.check_time("before reading an XLSX worksheet")
             ws = wb[sheet_name]
             rows = []
             for row in ws.iter_rows(values_only=True):
+                budget.check_time("before reading an XLSX row")
+                row_count += 1
+                cell_count += len(row)
+                check_limit(path, row_count, limits.max_xlsx_rows, "GRAPHIFY_MAX_XLSX_ROWS", "rows")
+                check_limit(path, cell_count, limits.max_xlsx_cells, "GRAPHIFY_MAX_XLSX_CELLS", "cells")
                 # Skip entirely empty rows
                 if all(cell is None for cell in row):
                     continue
                 rows.append([str(cell) if cell is not None else "" for cell in row])
             if not rows:
                 continue
-            sections.append(f"## Sheet: {sheet_name}")
+            append(f"## Sheet: {sheet_name}")
             if len(rows) >= 1:
                 header = "| " + " | ".join(rows[0]) + " |"
                 sep = "| " + " | ".join("---" for _ in rows[0]) + " |"
-                sections.extend([header, sep])
+                append(header)
+                append(sep)
                 for row in rows[1:]:
-                    sections.append("| " + " | ".join(row) + " |")
-        wb.close()
+                    append("| " + " | ".join(row) + " |")
+        budget.check_time("after reading XLSX worksheets")
         return "\n".join(sections)
+    except WorkloadLimitExceeded:
+        raise
     except ImportError:
         return ""
     except Exception:
         return ""
+    finally:
+        if wb is not None:
+            wb.close()
 
 
-def convert_office_file(path: Path, out_dir: Path) -> Path | None:
+def convert_office_file(
+    path: Path,
+    out_dir: Path,
+    *,
+    limits: WorkloadLimits | None = None,
+    budget: WorkloadBudget | None = None,
+) -> Path | None:
     """Convert a .docx or .xlsx to a markdown sidecar in out_dir.
 
     Returns the path of the converted .md file, or None if conversion failed
     or the required library is not installed.
     """
+    limits = limits or load_workload_limits()
+    budget = budget or WorkloadBudget(path, limits)
     ext = path.suffix.lower()
-    if ext == ".docx":
-        text = docx_to_markdown(path)
-    elif ext == ".xlsx":
-        text = xlsx_to_markdown(path)
-    else:
-        return None
-
-    if not text.strip():
-        return None
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    # Use a stable name derived from the original path to avoid collisions
-    import hashlib
-    name_hash = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:8]
-    out_path = out_dir / f"{path.stem}_{name_hash}.md"
-    out_path.write_text(
-        f"<!-- converted from {path.name} -->\n\n{text}",
-        encoding="utf-8",
-    )
-    return out_path
-
-
-def count_words(path: Path) -> int:
     try:
+        if ext == ".docx":
+            text = docx_to_markdown(path, limits=limits, budget=budget)
+        elif ext == ".xlsx":
+            text = xlsx_to_markdown(path, limits=limits, budget=budget)
+        else:
+            return None
+
+        if not text.strip():
+            return None
+
+        # Use a stable name derived from the original path to avoid collisions.
+        import hashlib
+        name_hash = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:8]
+        out_path = out_dir / f"{path.stem}_{name_hash}.md"
+        content = f"<!-- converted from {path.name} -->\n\n{text}"
+        encoded_size = len(content.encode("utf-8"))
+        budget.check_working_bytes(encoded_size, "Office sidecar output")
+        budget.check_time("before Office sidecar publication")
+        atomic_write_text(out_path, content, budget)
+        return out_path
+    except WorkloadLimitExceeded:
+        raise
+
+
+def count_words(
+    path: Path,
+    *,
+    limits: WorkloadLimits | None = None,
+    budget: WorkloadBudget | None = None,
+) -> int:
+    limits = limits or load_workload_limits()
+    budget = budget or WorkloadBudget(path, limits)
+    try:
+        check_file_bytes(path, limits, budget)
         ext = path.suffix.lower()
         if ext == ".pdf":
-            return len(extract_pdf_text(path).split())
+            return len(extract_pdf_text(path, limits=limits, budget=budget).split())
         if ext == ".docx":
-            return len(docx_to_markdown(path).split())
+            return len(docx_to_markdown(path, limits=limits, budget=budget).split())
         if ext == ".xlsx":
-            return len(xlsx_to_markdown(path).split())
-        return len(path.read_text(errors="ignore").split())
+            return len(xlsx_to_markdown(path, limits=limits, budget=budget).split())
+        text = path.read_text(errors="ignore")
+        budget.check_working_bytes(len(text.encode("utf-8")), "counted text input")
+        budget.check_time("counting words")
+        return len(text.split())
+    except WorkloadLimitExceeded:
+        raise
     except Exception:
         return 0
 
@@ -379,6 +537,9 @@ def collect_code_files(
 
 
 def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
+    # Parse every setting before walking or opening a candidate input. An invalid
+    # override is a run configuration error, never a per-file skip.
+    limits = load_workload_limits()
     files: dict[FileType, list[str]] = {
         FileType.CODE: [],
         FileType.DOCUMENT: [],
@@ -389,6 +550,7 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
     total_words = 0
 
     skipped_sensitive: list[str] = []
+    workload_warnings: list[str] = []
     ignore_patterns = _load_graphifyignore(root)
 
     # Always include graphify-out/memory/ - query results filed back into the graph
@@ -442,21 +604,55 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
         if _is_sensitive(p):
             skipped_sensitive.append(str(p))
             continue
+        # Avoid the markdown paper heuristic reading any bytes before the input
+        # byte ceiling has been checked.
+        if p.suffix.lower() not in (
+            CODE_EXTENSIONS | DOC_EXTENSIONS | PAPER_EXTENSIONS | IMAGE_EXTENSIONS
+            | OFFICE_EXTENSIONS | VIDEO_EXTENSIONS
+        ):
+            continue
+        budget = WorkloadBudget(p, limits)
+        try:
+            check_file_bytes(p, limits, budget)
+        except WorkloadLimitExceeded as exc:
+            workload_warnings.append(str(exc))
+            continue
+
         ftype = classify_file(p)
         if ftype:
-            # Office files: convert to markdown sidecar so subagents can read them
-            if p.suffix.lower() in OFFICE_EXTENSIONS:
-                md_path = convert_office_file(p, converted_dir)
-                if md_path:
+            try:
+                if p.suffix.lower() in OFFICE_EXTENSIONS:
+                    # Office files become agent-readable markdown sidecars, but
+                    # neither the source nor sidecar is published to detection
+                    # until conversion and the bounded word count both succeed.
+                    md_path = convert_office_file(
+                        p, converted_dir, limits=limits, budget=budget
+                    )
+                    if md_path is None:
+                        workload_warnings.append(
+                            f"{p}: Office conversion was unavailable or produced no text; "
+                            "install graphifyy[office] or repair the input."
+                        )
+                        continue
+                    words = count_words(md_path, limits=limits, budget=budget)
                     files[ftype].append(str(md_path))
-                    total_words += count_words(md_path)
-                else:
-                    # Conversion failed (library not installed) - skip with note
-                    skipped_sensitive.append(str(p) + " [office conversion failed - pip install graphifyy[office]]")
-                continue
-            files[ftype].append(str(p))
-            if ftype != FileType.VIDEO:
-                total_words += count_words(p)
+                    total_words += words
+                    continue
+
+                if ftype == FileType.IMAGE:
+                    # Images are handed to semantic agents/providers later.
+                    # Reject unknown or oversized headers before that handoff.
+                    validate_image(p, limits, budget)
+
+                words = 0
+                if ftype != FileType.VIDEO:
+                    words = count_words(p, limits=limits, budget=budget)
+                files[ftype].append(str(p))
+                total_words += words
+            except WorkloadLimitExceeded as exc:
+                # Rejected inputs never enter the returned files/cache/provider
+                # set, and each failure is surfaced exactly once in warning.
+                workload_warnings.append(str(exc))
 
     total_files = sum(len(v) for v in files.values())
     needs_graph = total_words >= CORPUS_WARN_THRESHOLD
@@ -474,6 +670,9 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
             f"Semantic extraction will be expensive (many Claude tokens). "
             f"Consider running on a subfolder, or use --no-semantic to run AST-only."
         )
+    if workload_warnings:
+        summary = "\n".join(f"Workload skip: {message}" for message in workload_warnings)
+        warning = f"{warning}\n{summary}" if warning else summary
 
     return {
         "files": {k.value: v for k, v in files.items()},
