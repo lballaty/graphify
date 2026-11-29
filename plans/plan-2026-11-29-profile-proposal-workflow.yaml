@@ -167,10 +167,20 @@ implementation_record:
   compatibility:
     - "The discover-profiles stdout JSON object and graph/index schemas are unchanged."
     - "Existing legacy profile configs continue to infer kind when omitted."
-    - "The deterministic heuristic itself is unchanged; rediscovery selects those fresh candidates without changing the default saved-profile preference."
+    - "The original workflow change preserved the then-current heuristic candidates and saved-profile preference; the verifier -34b nested-discovery follow-up below adds nested candidates without changing saved-profile precedence."
     - "No generated graph outputs were written in the Graphify repository during implementation."
   verification:
     focused_tests: "45 passed on the local Python 3.14.3 environment."
     full_suite_python_310: "596 passed on Python 3.10.10."
     full_suite_python_314: "596 passed on Python 3.14.9."
     diff_check: "git diff --check passed."
+
+verifier_34b_follow_up:
+  finding: "A synthetic monorepo with one dominant packages/platform subtree exposed only the broad core profile; backend, UI, edge/function, schema, and test boundaries were not proposed."
+  change: "Discovery now reuses one code-file inventory to detect nested parents with at least three code-bearing child directories, then adds deterministic code-profile candidates for each child path. Existing core/training proposals, saved-profile precedence, persistence behavior, and output schemas remain unchanged."
+  regression_fixture: "tests/test_discover.py::test_discover_profiles_exposes_nested_monorepo_areas"
+  verification:
+    python_3_14_focused: "35/35 discovery and CLI tests passed."
+    python_3_14_full: "580 passed, 13 skipped, 4 failed because optional python-docx/pypdf dependencies are absent from the active environment; failures are confined to workload/parser tests."
+    python_3_10: "Not run: system Python 3.10 has neither pytest nor pip installed."
+  rollout: "Pipx reinstall and shared-skill rollout remain deferred until verifier -34c accepts this follow-up."

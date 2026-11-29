@@ -51,8 +51,10 @@ def _root_code_patterns(root: Path) -> list[str]:
     return sorted(patterns)
 
 
-def _top_level_code_dirs(root: Path) -> dict[str, int]:
+def _code_directory_inventory(root: Path) -> tuple[dict[str, int], dict[tuple[str, ...], set[str]]]:
+    """Return top-level file counts and code-bearing immediate child directories."""
     counts: dict[str, int] = {}
+    child_dirs: dict[tuple[str, ...], set[str]] = {}
     for code_path in collect_code_files(root):
         try:
             rel = code_path.relative_to(root)
@@ -64,7 +66,35 @@ def _top_level_code_dirs(root: Path) -> dict[str, int]:
         if len(rel.parts) == 1:
             continue
         counts[top] = counts.get(top, 0) + 1
-    return counts
+        for depth in range(1, len(rel.parts) - 1):
+            parent = rel.parts[:depth]
+            child = "/".join(rel.parts[: depth + 1])
+            child_dirs.setdefault(parent, set()).add(child)
+    return counts, child_dirs
+
+
+def _nested_code_dir_candidates(
+    child_dirs: dict[tuple[str, ...], set[str]],
+) -> list[str]:
+    """Find nested sibling directory groups that indicate a useful repo boundary."""
+    candidates = {
+        child
+        for parent, children in child_dirs.items()
+        if len(parent) >= 1 and len(children) >= 3
+        for child in children
+    }
+    return sorted(candidates)
+
+
+def _nested_profile_name(path: str, existing_names: set[str]) -> str:
+    """Make a stable profile name from a relative path without overwriting peers."""
+    base = "-".join(path.split("/")).strip("-") or "nested"
+    name = base
+    suffix = 2
+    while name in existing_names:
+        name = f"{base}-{suffix}"
+        suffix += 1
+    return name
 
 
 def _visible_top_level_dirs(root: Path) -> list[Path]:
@@ -90,7 +120,7 @@ def discover_profiles(root: str | Path, *, rediscover: bool = False) -> dict:
     """Return a deterministic candidate profile proposal for a target repo."""
     root_path = Path(root).resolve()
     existing_profiles = load_graph_profiles(root_path)
-    top_level_counts = _top_level_code_dirs(root_path)
+    top_level_counts, nested_child_dirs = _code_directory_inventory(root_path)
     root_patterns = _root_code_patterns(root_path)
     visible_dirs = _visible_top_level_dirs(root_path)
 
@@ -135,6 +165,17 @@ def discover_profiles(root: str | Path, *, rediscover: bool = False) -> dict:
             "includes": [f"{name}/**" for name in sorted(set(non_training_code_dirs + training_dirs))] + root_patterns,
             "excludes": default_excludes,
         }
+
+    used_profile_names = set(profiles)
+    for relative_dir in _nested_code_dir_candidates(nested_child_dirs):
+        profile_name = _nested_profile_name(relative_dir, used_profile_names)
+        profiles[profile_name] = {
+            "kind": "code",
+            "purpose": f"Code files under the {relative_dir}/ repository area.",
+            "includes": [f"{relative_dir}/**"],
+            "excludes": [],
+        }
+        used_profile_names.add(profile_name)
 
     result = {
         "root": str(root_path),

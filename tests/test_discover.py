@@ -65,6 +65,27 @@ def test_rediscover_returns_heuristic_candidates_without_changing_saved_state(tm
     assert graph.read_bytes() == original_graph
 
 
+def test_discover_profiles_exposes_nested_monorepo_areas(tmp_path):
+    areas = ("backend", "ui", "edge", "schema", "tests")
+    for area in areas:
+        area_dir = tmp_path / "packages" / "platform" / area
+        area_dir.mkdir(parents=True)
+        (area_dir / "main.py").write_text("value = 1\n")
+
+    proposal = discover_profiles(tmp_path)
+
+    assert proposal["top_level_code_dirs"] == {"packages": len(areas)}
+    assert proposal["profiles"]["core"]["includes"] == ["packages/**"]
+    for area in areas:
+        profile_name = f"packages-platform-{area}"
+        assert proposal["profiles"][profile_name] == {
+            "kind": "code",
+            "purpose": f"Code files under the packages/platform/{area}/ repository area.",
+            "includes": [f"packages/platform/{area}/**"],
+            "excludes": [],
+        }
+
+
 def test_apply_profile_renames_updates_profile_keys_only(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "main.py").write_text("x = 1\n")
