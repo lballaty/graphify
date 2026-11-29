@@ -24,6 +24,10 @@ class WorkloadLimitExceeded(ValueError):
     """An input exceeded a configured bound or could not be measured safely."""
 
 
+class WorkloadProcessingError(RuntimeError):
+    """A supported input could not be processed and must be skipped whole."""
+
+
 class WorkloadConfigurationError(ValueError):
     """A workload environment variable is malformed or outside its accepted range."""
 

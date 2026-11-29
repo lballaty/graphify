@@ -10,6 +10,7 @@ from pathlib import Path
 from graphify.workload_limits import (
     WorkloadBudget,
     WorkloadLimitExceeded,
+    WorkloadProcessingError,
     WorkloadLimits,
     atomic_write_text,
     check_file_bytes,
@@ -143,8 +144,13 @@ def extract_pdf_text(
         return "\n".join(pages)
     except WorkloadLimitExceeded:
         raise
-    except Exception:
+    except ImportError:
         return ""
+    except Exception as exc:
+        raise WorkloadProcessingError(
+            f"{path}: PDF text extraction failed ({type(exc).__name__}: {exc}); "
+            "the input was skipped before agent handoff."
+        ) from exc
 
 
 def _append_office_line(
@@ -384,6 +390,8 @@ def count_words(
         budget.check_time("counting words")
         return len(text.split())
     except WorkloadLimitExceeded:
+        raise
+    except WorkloadProcessingError:
         raise
     except Exception:
         return 0
@@ -649,7 +657,7 @@ def detect(root: Path, *, follow_symlinks: bool = False) -> dict:
                     words = count_words(p, limits=limits, budget=budget)
                 files[ftype].append(str(p))
                 total_words += words
-            except WorkloadLimitExceeded as exc:
+            except (WorkloadLimitExceeded, WorkloadProcessingError) as exc:
                 # Rejected inputs never enter the returned files/cache/provider
                 # set, and each failure is surfaced exactly once in warning.
                 workload_warnings.append(str(exc))

@@ -104,7 +104,7 @@ def filter_detection_for_profile(
         _matches_patterns,
         count_words,
     )
-    from graphify.workload_limits import WorkloadLimitExceeded
+    from graphify.workload_limits import WorkloadLimitExceeded, WorkloadProcessingError
 
     root_path = Path(root).resolve()
     include_patterns = include_patterns or []
@@ -125,7 +125,7 @@ def filter_detection_for_profile(
                 continue
             try:
                 words = count_words(match_path)
-            except WorkloadLimitExceeded as exc:
+            except (WorkloadLimitExceeded, WorkloadProcessingError) as exc:
                 workload_warnings.append(str(exc))
                 continue
             kept.append(raw_path)
