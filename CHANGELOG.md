@@ -2,6 +2,11 @@
 
 Full release notes with details on each version: [GitHub Releases](https://github.com/safishamsi/graphify/releases)
 
+## 0.3.34
+
+- Add: Reviewed profile proposals, nested monorepo discovery, and explicit proposal acceptance when building profiles.
+- Fix: Normalize generated profile keys deterministically while preserving literal source paths.
+
 ## 0.3.33
 
 - Add: Google Antigravity (`agy`) skill installation target.
