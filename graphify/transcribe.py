@@ -143,9 +143,13 @@ def _expected_yt_dlp_version() -> str:
 
 
 def _build_pinned_youtube_dl(yt_dlp):
-    """Create a YoutubeDL whose only request handler enforces Graphify's pin policy."""
+    """Create a YoutubeDL restricted to Graphify's pinned handler and native downloaders."""
     from yt_dlp.networking.common import Features, RequestHandler, Response
     from yt_dlp.networking.exceptions import HTTPError, RequestError
+    from yt_dlp.downloader import get_suitable_downloader
+    from yt_dlp.downloader.external import ExternalFD
+    from yt_dlp.downloader.hls import HlsFD
+    from yt_dlp.dependencies import Cryptodome
 
     expected_version = _expected_yt_dlp_version()
     actual_version = yt_dlp.version.__version__
@@ -208,6 +212,23 @@ def _build_pinned_youtube_dl(yt_dlp):
             return adapted
 
     class GraphifyPinnedYoutubeDL(yt_dlp.YoutubeDL):
+        def __init__(self, params=None, auto_init=True):
+            params = dict(params or {})
+            external_downloader = params.get("external_downloader")
+            if external_downloader not in (None, "native"):
+                raise RuntimeError(
+                    "Graphify's pinned downloader supports yt-dlp's native downloader only; "
+                    "external downloader configuration is unsupported."
+                )
+            if params.get("external_downloader_args"):
+                raise RuntimeError(
+                    "Graphify's pinned downloader does not accept external downloader arguments."
+                )
+            # Do not allow yt-dlp to choose FFmpeg for HLS or another format by default.
+            params["external_downloader"] = "native"
+            params["hls_prefer_native"] = True
+            super().__init__(params, auto_init=auto_init)
+
         def build_request_director(self, handlers, preferences=None):
             # No stock handler is retained as a fallback: unsupported requests fail closed.
             director = super().build_request_director([GraphifyPinnedRH], preferences=[])
@@ -215,6 +236,43 @@ def _build_pinned_youtube_dl(yt_dlp):
                 director.close()
                 raise RuntimeError("Graphify pinned downloader did not install its exclusive handler.")
             return director
+
+        def dl(self, name, info, *args, **kwargs):
+            downloader = get_suitable_downloader(info, self.params)
+            if downloader is None or issubclass(downloader, ExternalFD):
+                name = getattr(downloader, "FD_NAME", "unknown")
+                raise RequestError(
+                    f"Graphify's pinned downloader rejects unsupported yt-dlp downloader {name}; "
+                    "no external or automatic fallback is allowed."
+                )
+
+            if issubclass(downloader, HlsFD):
+                # HlsFD may delegate unsupported playlists to FFmpeg from inside
+                # real_download(). Fetch and validate the manifest through the
+                # pinned handler first, then pass it in to prevent that fallback.
+                hls = downloader(self, self.params)
+                manifest_response = self.urlopen(hls._prepare_url(info, info["url"]))
+                try:
+                    manifest = manifest_response.read().decode("utf-8", "ignore")
+                finally:
+                    manifest_response.close()
+
+                if not HlsFD.can_download(
+                    manifest, info, self.params.get("allow_unplayable_formats")
+                ):
+                    raise RequestError(
+                        "Graphify's pinned downloader rejects this HLS playlist; "
+                        "yt-dlp would require an unsupported external fallback."
+                    )
+                if not Cryptodome.AES and "#EXT-X-KEY:METHOD=AES-128" in manifest:
+                    raise RequestError(
+                        "Graphify's pinned downloader cannot handle this encrypted HLS playlist "
+                        "without an unsupported external fallback."
+                    )
+                info = dict(info)
+                info["hls_media_playlist_data"] = manifest
+
+            return super().dl(name, info, *args, **kwargs)
 
     return GraphifyPinnedYoutubeDL
 
