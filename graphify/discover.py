@@ -98,13 +98,14 @@ def _nested_profile_name(path: str, existing_names: set[str]) -> str:
         base = "nested"
     elif not base[0].isalnum():
         base = f"nested-{base}"
-    base = validate_graph_output_name(base, allow_default=False)
+    reserved_names = set(existing_names)
+    reserved_names.add("default")
     name = base
     suffix = 2
-    while name in existing_names:
+    while name in reserved_names:
         name = f"{base}-{suffix}"
         suffix += 1
-    return name
+    return validate_graph_output_name(name, allow_default=False)
 
 
 def _visible_top_level_dirs(root: Path) -> list[Path]:

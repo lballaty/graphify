@@ -198,3 +198,14 @@ verifier_34c_follow_up:
     full_python_3_14: "598/598 tests passed on Python 3.14.9."
     compatibility: "One-command build generated the core and four nested graphs, registered all five in index.json, and kept literal include paths including spaces and @scope."
   rollout: "Wait for verifier -34d acceptance before pipx reinstall, shared-skill update, and normal-shell smoke test."
+
+verifier_34d_follow_up:
+  finding: "A non-ASCII parent path could normalize away, leaving the nested candidate name 'default', which is reserved for the root graph output and was rejected before discovery could emit its proposal."
+  change: "Treat 'default' as occupied during collision resolution and validate only the final suffixed candidate name. Keep the literal relative path in the profile include glob."
+  regression_test: "tests/test_main.py::test_main_discover_profiles_avoids_reserved_default_with_unicode_parent exercises discover-profiles --write on 工具/{default,backend,ui}, validates the JSON proposal and confirms the saved include path remains 工具/default/**."
+  verification:
+    targeted_python_3_10: "1/1 reserved-name CLI regression passed on Python 3.10.10."
+    targeted_python_3_14: "1/1 reserved-name CLI regression passed on Python 3.14.9."
+    full_python_3_10: "599/599 tests passed on Python 3.10.10."
+    full_python_3_14: "599/599 tests passed on Python 3.14.9."
+  rollout: "Wait for verifier -34e acceptance before pipx reinstall, shared-skill update, and normal-shell smoke test."

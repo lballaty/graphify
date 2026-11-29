@@ -109,6 +109,30 @@ def test_main_discover_profiles_uses_saved_profiles_as_primary_output(tmp_path, 
     assert '"core"' not in out
 
 
+def test_main_discover_profiles_avoids_reserved_default_with_unicode_parent(tmp_path, monkeypatch, capsys):
+    for area in ("default", "backend", "ui"):
+        area_dir = tmp_path / "工具" / area
+        area_dir.mkdir(parents=True)
+        (area_dir / "example.py").write_text("value = 1\n")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["graphify", "discover-profiles", str(tmp_path), "--write"],
+    )
+
+    main()
+
+    captured = capsys.readouterr()
+    proposal = json.loads(captured.out)
+    profiles = proposal["profiles"]
+    assert set(profiles) == {"core", "backend", "default-2", "ui"}
+    assert "default" not in profiles
+    assert profiles["default-2"]["includes"] == ["工具/default/**"]
+    assert profiles["core"]["includes"] == ["工具/**"]
+    saved = json.loads((tmp_path / ".graphifyprofiles.json").read_text())
+    assert saved["profiles"] == profiles
+
+
 def test_main_discover_profiles_applies_profile_renames(tmp_path, monkeypatch, capsys):
     (tmp_path / "src").mkdir()
     (tmp_path / "training").mkdir()
