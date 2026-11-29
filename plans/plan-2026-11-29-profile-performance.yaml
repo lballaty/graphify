@@ -1,6 +1,6 @@
 plan_id: graphify-profile-performance-2026-11-29
 title: Reuse root detection across grouped multimodal profile runs
-status: approved; implementation-authorized-after-revision-commit
+status: completed
 created: 2026-11-29
 owner: graphify-lead-92369b
 source: TODO.md; controller assignment gfc-2026-11-29-graphify-next-5
@@ -42,6 +42,27 @@ measurement:
     made include matching reject all shared-path files. Repeating with one
     resolved root produced identical payloads; this was a benchmark harness
     path mismatch, not a product-code difference.
+
+implementation_result:
+  commit: "009172296087d95ad04230db4266ab64b67ae3aa"
+  behavior: "Grouped docs/mixed/planning runs and update aliases now share one canonical-root detection snapshot within each invocation; profile filters and the existing per-server MCP index behavior remain scoped and unchanged."
+  deterministic_gates:
+    profile_payloads_equal: true
+    raw_detect_calls_for_two_profiles: "2 independent, 1 shared"
+    mcp_indexed_unindexed_results_equal: true
+    second_graph_index_isolated: true
+    grouped_run_update_outputs_match: true
+    source_change_add_remove_invalidation: true
+    unrelated_existing_index_entry_preserved: true
+  verification:
+    full_py310: "605/605 passed on Python 3.10.10"
+    full_py314: "605/605 passed on Python 3.14.9"
+    fixture_command: "python scripts/benchmark_profile_performance.py --offline --runs 11"
+    timings_ms:
+      profile_detection_py310: "2.176 independent; 1.339 shared"
+      profile_detection_py314: "1.324 independent; 0.838 shared"
+      mcp_20_queries_py310: "224.466 unindexed; 114.615 indexed"
+      mcp_20_queries_py314: "103.933 unindexed; 48.312 indexed"
 
 proposed_change:
   detection: >
