@@ -44,6 +44,27 @@ def test_discover_profiles_includes_existing_graphify_state(tmp_path):
     assert "core" in proposal["profiles"]
 
 
+def test_rediscover_returns_heuristic_candidates_without_changing_saved_state(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x = 1\n")
+    config = tmp_path / ".graphifyprofiles.json"
+    original_config = b'{"profiles":{"reviewed":{"kind":"code","includes":["src/**"],"excludes":[]}}}\n'
+    config.write_bytes(original_config)
+    output = tmp_path / "graphify-out" / "reviewed"
+    output.mkdir(parents=True)
+    graph = output / "graph.json"
+    original_graph = b'{"nodes":[],"edges":[]}\n'
+    graph.write_bytes(original_graph)
+
+    proposal = discover_profiles(tmp_path, rediscover=True)
+
+    assert proposal["proposal_source"] == "heuristic"
+    assert "core" in proposal["profiles"]
+    assert "reviewed" not in proposal["profiles"]
+    assert config.read_bytes() == original_config
+    assert graph.read_bytes() == original_graph
+
+
 def test_apply_profile_renames_updates_profile_keys_only(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "main.py").write_text("x = 1\n")

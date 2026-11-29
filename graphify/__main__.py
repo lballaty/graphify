@@ -699,7 +699,8 @@ def _run_high_level(
     root_path = Path(path)
     saved_profiles = load_graph_profiles(root_path)
 
-    if run_type == "code":
+    code_ok = True
+    if run_type in {"code", "all"}:
         code_profiles = list_profiles_for_run(root_path, "code")
         if code_profiles:
             print(
@@ -715,42 +716,36 @@ def _run_high_level(
                     write_graphml=write_graphml,
                 )
                 if not ok:
-                    return False
-            return True
-        if not saved_profiles:
+                    code_ok = False
+                    if run_type == "code":
+                        return False
+                    break
+        elif not saved_profiles:
             print("No saved profiles found. Falling back to the default single-graph code rebuild.")
-            return _rebuild_code(
+            code_ok = _rebuild_code(
                 root_path,
                 follow_symlinks=follow_symlinks,
                 profile=None,
                 write_html=write_html,
                 write_graphml=write_graphml,
             )
-        print("No saved code-oriented profiles were found.", file=sys.stderr)
-        return False
+        else:
+            print("No saved code-oriented profiles were found; skipping the code group.", file=sys.stderr)
+        if run_type == "code":
+            return code_ok
 
     docs_profiles = list_profiles_for_run(root_path, "docs")
-    if run_type == "all":
-        ok = _run_high_level(
-            root_path,
-            run_type="code",
-            write_html=write_html,
-            write_graphml=write_graphml,
-            follow_symlinks=follow_symlinks,
-        )
-        if not ok:
-            return False
-
     if not docs_profiles:
         if run_type == "docs":
-            print("No saved docs-, mixed-, or planning-oriented profiles were found.", file=sys.stderr)
-            return False
-        return True
+            print("No saved docs-, mixed-, or planning-oriented profiles were found; nothing to do.")
+            return True
+        return code_ok
 
     print(
         "Preparing multimodal profiles: "
         + ", ".join(profile["name"] for profile in docs_profiles)
     )
+    docs_ok = True
     for profile in docs_profiles:
         prepared = prepare_profile_run(
             root_path,
@@ -770,6 +765,9 @@ def _run_high_level(
                 allow_partial=allow_partial,
                 max_failed_chunks=max_failed_chunks,
             )
+            if not finalized:
+                docs_ok = False
+                continue
             print(
                 f"Finalized profile {finalized['profile_name']} -> {finalized['graph_nodes']} nodes, "
                 f"{finalized['graph_edges']} edges, {finalized['communities']} communities"
@@ -779,7 +777,7 @@ def _run_high_level(
             f"Prepared profile {profile['name']} -> {prepared['prompts_path']} "
             "(semantic extraction still required before finalize)"
         )
-    return True
+    return code_ok and docs_ok
 
 
 def main() -> None:
@@ -800,8 +798,11 @@ def main() -> None:
         print("  install [--platform P]  copy skill to platform config dir (claude|windows|codex|opencode|aider|claw|droid|trae|trae-cn|hermes|agy|gemini|cursor)")
         print("  discover-profiles [path]  inspect a target repo and propose named graph profiles")
         print("    --write                 save the proposed profiles to .graphifyprofiles.json in the target path")
+        print("    --proposal-file FILE    inspect a reviewed profile config instead of heuristic candidates")
+        print("    --rediscover            regenerate heuristic candidates despite saved profiles")
         print("    --rename old=new        rename a proposed profile before saving it")
-        print("  build-profiles [path]    discover, save, and rebuild all proposed named graph profiles")
+        print("  build-profiles [path]    build saved code profiles; preview fresh proposals unless opted in")
+        print("    --accept-proposal      save heuristic profiles and build in one command on a fresh root")
         print("    --graphml              also export graph.graphml for each proposed profile")
         print("    --no-html              skip graph.html generation for each proposed profile")
         print("    --rename old=new       rename a proposed profile before saving and rebuilding it")
@@ -962,10 +963,13 @@ def main() -> None:
             print("Usage: graphify hook [install|uninstall|status]", file=sys.stderr)
             sys.exit(1)
     elif cmd == "discover-profiles":
-        from graphify.discover import apply_profile_renames, discover_profiles, save_discovered_profiles
+        from graphify.discover import apply_profile_renames, discover_profiles, inspect_graphify_state, save_discovered_profiles
+        from graphify.profiles import normalize_graph_profiles
 
         path = Path(".")
         write_profiles = False
+        rediscover = False
+        proposal_file: Path | None = None
         rename_map: dict[str, str] = {}
         args = sys.argv[2:]
         i = 0
@@ -974,42 +978,57 @@ def main() -> None:
             if arg == "--write":
                 write_profiles = True
                 i += 1
+            elif arg == "--rediscover":
+                rediscover = True
+                i += 1
+            elif arg == "--proposal-file" and i + 1 < len(args):
+                proposal_file = Path(args[i + 1])
+                i += 2
             elif arg == "--rename" and i + 1 < len(args):
                 source, sep, target = args[i + 1].partition("=")
                 if not sep or not source or not target:
-                    print(
-                        "Usage: graphify discover-profiles [path] [--write] [--rename old=new]",
-                        file=sys.stderr,
-                    )
+                    print("Usage: graphify discover-profiles [path] [--write] [--rediscover] [--proposal-file FILE] [--rename old=new]", file=sys.stderr)
                     sys.exit(1)
                 rename_map[source] = target
                 i += 2
             elif arg.startswith("--rename="):
                 source, sep, target = arg[len("--rename="):].partition("=")
                 if not sep or not source or not target:
-                    print(
-                        "Usage: graphify discover-profiles [path] [--write] [--rename old=new]",
-                        file=sys.stderr,
-                    )
+                    print("Usage: graphify discover-profiles [path] [--write] [--rediscover] [--proposal-file FILE] [--rename old=new]", file=sys.stderr)
                     sys.exit(1)
                 rename_map[source] = target
                 i += 1
             elif arg.startswith("-"):
-                print(
-                    "Usage: graphify discover-profiles [path] [--write] [--rename old=new]",
-                    file=sys.stderr,
-                )
+                print("Usage: graphify discover-profiles [path] [--write] [--rediscover] [--proposal-file FILE] [--rename old=new]", file=sys.stderr)
                 sys.exit(1)
             else:
                 path = Path(arg)
                 i += 1
 
-        proposal = discover_profiles(path)
+        if proposal_file and rediscover:
+            print("--proposal-file and --rediscover cannot be used together.", file=sys.stderr)
+            sys.exit(1)
+        if proposal_file:
+            try:
+                reviewed_data = json.loads(proposal_file.read_text(encoding="utf-8"))
+                if not isinstance(reviewed_data, dict) or "profiles" not in reviewed_data:
+                    raise ValueError("Reviewed profile config must contain a 'profiles' object.")
+                reviewed_profiles = normalize_graph_profiles(reviewed_data["profiles"], require_nonempty=True)
+                proposal = {
+                    "root": str(path.resolve()),
+                    "graphify_state": inspect_graphify_state(path),
+                    "profiles": reviewed_profiles,
+                    "proposal_source": "reviewed-file",
+                }
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                print(f"Invalid reviewed profile proposal: {exc}", file=sys.stderr)
+                sys.exit(1)
+        else:
+            proposal = discover_profiles(path, rediscover=rediscover)
         state = proposal.get("graphify_state", {})
-        if state.get("profiles_path") and rename_map:
+        if state.get("profiles_path") and rename_map and not rediscover and not proposal_file:
             print(
-                "Cannot rename profiles while reusing an existing .graphifyprofiles.json. "
-                "Remove the saved profile file and graphify-out/ outputs to force rediscovery first.",
+                "Cannot rename saved profiles. Use --rediscover to generate fresh candidates before applying --rename.",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -1029,21 +1048,23 @@ def main() -> None:
                 file=sys.stderr,
             )
         if state.get("profiles_path") or state.get("index_path"):
-            print(
-                "Remove the existing profile file and graphify-out/ outputs to force a full rediscovery.",
-                file=sys.stderr,
-            )
+            print("Use --rediscover to view fresh heuristic candidates; existing config and outputs are preserved.", file=sys.stderr)
         if write_profiles:
-            target = save_discovered_profiles(proposal, root=path)
+            try:
+                target = save_discovered_profiles(proposal, root=path)
+            except (OSError, ValueError) as exc:
+                print(f"Could not save profile config for {path}: {exc}", file=sys.stderr)
+                sys.exit(1)
             print(f"\nSaved profile proposal to {target}", file=sys.stderr)
     elif cmd == "build-profiles":
         from graphify.discover import apply_profile_renames, discover_profiles, save_discovered_profiles
-        from graphify.profiles import load_graph_profiles
+        from graphify.profiles import load_graph_profiles, profile_kind_matches_run_type
         from graphify.watch import _rebuild_code
 
         path = Path(".")
         write_html = True
         write_graphml = False
+        accept_proposal = False
         rename_map: dict[str, str] = {}
         args = sys.argv[2:]
         i = 0
@@ -1052,6 +1073,9 @@ def main() -> None:
             if arg == "--graphml":
                 write_graphml = True
                 i += 1
+            elif arg == "--accept-proposal":
+                accept_proposal = True
+                i += 1
             elif arg == "--no-html":
                 write_html = False
                 i += 1
@@ -1059,7 +1083,7 @@ def main() -> None:
                 source, sep, target = args[i + 1].partition("=")
                 if not sep or not source or not target:
                     print(
-                        "Usage: graphify build-profiles [path] [--graphml] [--no-html] [--rename old=new]",
+                        "Usage: graphify build-profiles [path] [--accept-proposal] [--graphml] [--no-html] [--rename old=new]",
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -1069,7 +1093,7 @@ def main() -> None:
                 source, sep, target = arg[len("--rename="):].partition("=")
                 if not sep or not source or not target:
                     print(
-                        "Usage: graphify build-profiles [path] [--graphml] [--no-html] [--rename old=new]",
+                        "Usage: graphify build-profiles [path] [--accept-proposal] [--graphml] [--no-html] [--rename old=new]",
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -1077,7 +1101,7 @@ def main() -> None:
                 i += 1
             elif arg.startswith("-"):
                 print(
-                    "Usage: graphify build-profiles [path] [--graphml] [--no-html] [--rename old=new]",
+                    "Usage: graphify build-profiles [path] [--accept-proposal] [--graphml] [--no-html] [--rename old=new]",
                     file=sys.stderr,
                 )
                 sys.exit(1)
@@ -1086,39 +1110,63 @@ def main() -> None:
                 i += 1
 
         proposal = discover_profiles(path)
-        print(json.dumps(proposal, indent=2))
         state = proposal.get("graphify_state", {})
-        profile_names: list[str]
+        profile_names: list[str] = []
 
         if state.get("profiles_path"):
+            print(json.dumps(proposal, indent=2))
+            if accept_proposal:
+                print("--accept-proposal is only valid when no saved profile config exists.", file=sys.stderr)
+                sys.exit(1)
             if rename_map:
                 print(
-                    "Cannot rename profiles while reusing an existing .graphifyprofiles.json. "
-                    "Remove the saved profile file and graphify-out/ outputs to force rediscovery first.",
+                    "Cannot rename saved profiles. Use discover-profiles --rediscover to review new candidates.",
                     file=sys.stderr,
                 )
                 sys.exit(1)
             existing_profiles = load_graph_profiles(path)
-            profile_names = sorted(existing_profiles)
+            profile_names = [name for name, profile in sorted(existing_profiles.items()) if profile_kind_matches_run_type(profile["kind"], "code")]
+            skipped = sorted(set(existing_profiles) - set(profile_names))
             print(
                 f"\nReusing existing saved profiles from {state['profiles_path']}: "
-                f"{', '.join(profile_names) or '(none)'}"
+                f"{', '.join(sorted(existing_profiles)) or '(none)'}"
             )
+            if skipped:
+                print("Skipping non-code profiles: " + ", ".join(skipped) + ". Use `graphify run docs PATH` or `graphify run all PATH` for these.", file=sys.stderr)
             if state.get("index_path"):
                 print(
                     f"Refreshing indexed outputs tracked in {state['index_path']}: "
                     f"{', '.join(state.get('indexed_graph_names', [])) or '(none)'}"
                 )
-            print("Remove the existing profile file and graphify-out/ outputs to force a full rediscovery.")
+            print("Use discover-profiles --rediscover to inspect fresh candidates without deleting existing outputs.")
         else:
-            if not proposal.get("profiles"):
-                print("\nNo named profiles proposed for this target.")
-                sys.exit(1)
             if rename_map:
                 proposal = apply_profile_renames(proposal, rename_map)
-            target = save_discovered_profiles(proposal, root=path)
-            print(f"\nSaved profile proposal to {target}")
-            profile_names = list(proposal["profiles"])
+            print(json.dumps(proposal, indent=2))
+            if not proposal.get("profiles"):
+                print("No named profiles were proposed for this target.", file=sys.stderr)
+                sys.exit(2)
+            if not accept_proposal:
+                from shlex import quote
+
+                persist_command = f"graphify discover-profiles {quote(str(path))} --write"
+                for old_name, new_name in rename_map.items():
+                    persist_command += f" --rename {quote(f'{old_name}={new_name}')}"
+                print(f"Review the proposal above. To persist only its config, run: {persist_command}", file=sys.stderr)
+                print(f"Then build saved code profiles separately with: graphify build-profiles {quote(str(path))}", file=sys.stderr)
+                print("For scripted one-command heuristic save-and-build, pass `--accept-proposal`.", file=sys.stderr)
+                sys.exit(2)
+            try:
+                target = save_discovered_profiles(proposal, root=path)
+            except (OSError, ValueError) as exc:
+                print(f"Could not save profile config for {path}: {exc}", file=sys.stderr)
+                sys.exit(1)
+            print(f"\nAccepted heuristic proposal and saved it to {target}")
+            profile_names = [name for name, profile in proposal["profiles"].items() if profile_kind_matches_run_type(profile["kind"], "code")]
+
+        if not profile_names:
+            print("No code profiles to build; no code outputs changed.")
+            return
 
         for profile_name in profile_names:
             ok = _rebuild_code(

@@ -42,6 +42,23 @@ Turn any folder of files into a navigable knowledge graph with community detecti
 /graphify explain "SwinTransformer"                   # plain-language explanation of a node
 ```
 
+## First-time named profile workflow
+
+On a target repo without a saved `.graphifyprofiles.json`, inspect and review profile boundaries before building:
+
+```bash
+graphify discover-profiles <path>
+graphify discover-profiles <path> --proposal-file <reviewed-profiles.json>
+graphify discover-profiles <path> --proposal-file <reviewed-profiles.json> --write
+graphify build-profiles <path>
+```
+
+The reviewed file uses the same `{ "profiles": { ... } }` shape as `.graphifyprofiles.json`; Graphify validates the complete nonempty proposal before saving. `discover-profiles` writes nothing unless `--write` is present, and `--write` saves configuration only. Its stdout remains one JSON object for downstream tools.
+
+For a heuristic proposal that needs no boundary edits, use `discover-profiles <path> --write`, then build separately. **The fresh-root meaning of bare `build-profiles <path>` changed:** it now previews the proposal, writes nothing, and exits with status 2 until the user chooses a persistence/build path. Scripts that intentionally accept heuristic boundaries can preserve the one-command behavior with `graphify build-profiles <path> --accept-proposal` (optional `--rename old=new` is supported).
+
+When saved profiles or indexed outputs already exist, `discover-profiles <path> --rediscover` shows new heuristic candidates without replacing or deleting existing state. Add `--write` only to persist the new profile config; build outputs remain a separate action. `build-profiles` builds only saved code profiles and reports the names of non-code profiles for `run docs` or `run all`.
+
 ## Grouped refresh commands
 
 Use the higher-level grouped commands when the repo already has saved profiles in `.graphifyprofiles.json`.
@@ -52,7 +69,7 @@ Use the higher-level grouped commands when the repo already has saved profiles i
   - prepares saved `kind=docs`, `kind=mixed`, and `kind=planning` profiles
   - if `graphify-out/<profile>/.graphify-state/semantic-results/` already contains JSON batch files, Graphify finalizes that profile automatically
 - `/graphify run all <path>`
-  - runs the code path first, then the docs/multimodal path
+  - processes code and docs/multimodal groups independently; a missing group is a successful no-op, and a code failure does not prevent the docs group from running
 - `/graphify update ...`
   - alias for the same grouped workflows
 

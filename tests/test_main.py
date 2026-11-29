@@ -84,7 +84,7 @@ def test_main_discover_profiles_prints_existing_state(tmp_path, monkeypatch, cap
     # downstream consumers parse discover-profiles stdout as a single object.
     assert "Found existing saved profiles" in captured.err
     assert "Found existing indexed outputs" in captured.err
-    assert "force a full rediscovery" in captured.err
+    assert "Use --rediscover to view fresh heuristic candidates" in captured.err
     json.loads(captured.out)  # stdout is exactly one valid JSON object
 
 
@@ -135,6 +135,63 @@ def test_main_discover_profiles_applies_profile_renames(tmp_path, monkeypatch, c
     assert '"model-training"' in out
 
 
+def test_main_discover_profiles_rediscover_can_rename_without_changing_existing_state(tmp_path, monkeypatch, capsys):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x = 1\n")
+    config = tmp_path / ".graphifyprofiles.json"
+    original_config = b'{"profiles":{"reviewed":{"kind":"code","includes":["src/**"],"excludes":[]}}}\n'
+    config.write_bytes(original_config)
+    (tmp_path / "graphify-out").mkdir()
+    index = tmp_path / "graphify-out" / "index.json"
+    original_index = b'{"version":1,"graphs":{"reviewed":{"name":"reviewed"}}}\n'
+    index.write_bytes(original_index)
+    monkeypatch.setattr(sys, "argv", ["graphify", "discover-profiles", str(tmp_path), "--rediscover", "--rename", "core=runtime"])
+
+    main()
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["proposal_source"] == "heuristic"
+    assert "runtime" in output["profiles"]
+    assert config.read_bytes() == original_config
+    assert index.read_bytes() == original_index
+
+
+def test_main_discover_profiles_validates_reviewed_file_before_any_write(tmp_path, monkeypatch, capsys):
+    proposal_file = tmp_path / "reviewed.json"
+    proposal_file.write_text(json.dumps({"profiels": {"new": {"includes": ["src/**"]}}}))
+    config = tmp_path / ".graphifyprofiles.json"
+    original = b'{"profiles":{"stable":{"kind":"code","includes":["src/**"],"excludes":[]}}}\n'
+    config.write_bytes(original)
+    (tmp_path / "graphify-out").mkdir()
+    index = tmp_path / "graphify-out" / "index.json"
+    index_bytes = b'{"version":1,"graphs":{"stable":{"name":"stable"}}}\n'
+    index.write_bytes(index_bytes)
+    monkeypatch.setattr(sys, "argv", ["graphify", "discover-profiles", str(tmp_path), "--proposal-file", str(proposal_file), "--write"])
+
+    with pytest.raises(SystemExit, match="1"):
+        main()
+
+    assert "Invalid reviewed profile proposal" in capsys.readouterr().err
+    assert config.read_bytes() == original
+    assert index.read_bytes() == index_bytes
+
+
+def test_main_discover_profiles_reviewed_file_writes_config_only(tmp_path, monkeypatch, capsys):
+    proposal_file = tmp_path / "reviewed.json"
+    proposal_file.write_text(json.dumps({"profiles": {"runtime": {"kind": "code", "includes": ["src/**"], "excludes": []}}}))
+    (tmp_path / "graphify-out").mkdir()
+    index = tmp_path / "graphify-out" / "index.json"
+    index_bytes = b'{"version":1,"graphs":{"old":{"name":"old"}}}\n'
+    index.write_bytes(index_bytes)
+    monkeypatch.setattr(sys, "argv", ["graphify", "discover-profiles", str(tmp_path), "--proposal-file", str(proposal_file), "--write"])
+
+    main()
+
+    assert json.loads((tmp_path / ".graphifyprofiles.json").read_text())["profiles"].keys() == {"runtime"}
+    assert index.read_bytes() == index_bytes
+    assert "Saved profile proposal" in capsys.readouterr().err
+
+
 def test_main_discover_profiles_rejects_rename_when_saved_profiles_exist(tmp_path, monkeypatch):
     (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
         "profiles": {"core": {"includes": ["src/**"], "excludes": []}}
@@ -147,6 +204,25 @@ def test_main_discover_profiles_rejects_rename_when_saved_profiles_exist(tmp_pat
 
     with pytest.raises(SystemExit, match="1"):
         main()
+
+
+def test_main_build_profiles_fresh_root_previews_without_writing_or_building(monkeypatch, tmp_path, capsys):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x = 1\n")
+    rebuilt = []
+    monkeypatch.setattr("graphify.watch._rebuild_code", lambda *args, **kwargs: rebuilt.append(kwargs) or True)
+    monkeypatch.setattr(sys, "argv", ["graphify", "build-profiles", str(tmp_path), "--rename", "core=runtime"])
+
+    with pytest.raises(SystemExit, match="2"):
+        main()
+
+    captured = capsys.readouterr()
+    assert "runtime" in json.loads(captured.out)["profiles"]
+    assert "--accept-proposal" in captured.err
+    assert "--rename core=runtime" in captured.err
+    assert not (tmp_path / ".graphifyprofiles.json").exists()
+    assert not (tmp_path / "graphify-out").exists()
+    assert rebuilt == []
 
 
 def test_main_build_profiles_reuses_existing_saved_profiles(monkeypatch, tmp_path, capsys):
@@ -180,6 +256,37 @@ def test_main_build_profiles_reuses_existing_saved_profiles(monkeypatch, tmp_pat
     assert "Reusing existing saved profiles" in out
 
 
+def test_main_build_profiles_skips_docs_profiles_with_next_command(monkeypatch, tmp_path, capsys):
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {
+            "docs": {"kind": "docs", "includes": ["docs/**"], "excludes": []},
+            "runtime": {"kind": "code", "includes": ["src/**"], "excludes": []},
+        }
+    }))
+    built = []
+    monkeypatch.setattr("graphify.watch._rebuild_code", lambda path, **kwargs: built.append(kwargs["profile"]) or True)
+    monkeypatch.setattr(sys, "argv", ["graphify", "build-profiles", str(tmp_path)])
+
+    main()
+
+    assert built == ["runtime"]
+    assert "Skipping non-code profiles: docs" in capsys.readouterr().err
+
+
+def test_main_build_profiles_docs_only_config_is_successful_noop(monkeypatch, tmp_path, capsys):
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {"docs": {"kind": "docs", "includes": ["docs/**"], "excludes": []}}
+    }))
+    rebuilt = []
+    monkeypatch.setattr("graphify.watch._rebuild_code", lambda *args, **kwargs: rebuilt.append(kwargs) or True)
+    monkeypatch.setattr(sys, "argv", ["graphify", "build-profiles", str(tmp_path)])
+
+    main()
+
+    assert rebuilt == []
+    assert "No code profiles to build" in capsys.readouterr().out
+
+
 def test_main_build_profiles_saves_and_rebuilds_new_proposal(monkeypatch, tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "training").mkdir()
@@ -192,7 +299,7 @@ def test_main_build_profiles_saves_and_rebuilds_new_proposal(monkeypatch, tmp_pa
         return True
 
     monkeypatch.setattr("graphify.watch._rebuild_code", fake_rebuild_code)
-    monkeypatch.setattr(sys, "argv", ["graphify", "build-profiles", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["graphify", "build-profiles", str(tmp_path), "--accept-proposal"])
 
     main()
 
@@ -220,6 +327,7 @@ def test_main_build_profiles_applies_profile_renames_before_saving(monkeypatch, 
             "graphify",
             "build-profiles",
             str(tmp_path),
+            "--accept-proposal",
             "--rename",
             "core=runtime",
             "--rename",
@@ -326,6 +434,52 @@ def test_main_run_docs_prepares_multimodal_profiles(monkeypatch, tmp_path, capsy
     out = capsys.readouterr().out
     assert "Preparing multimodal profiles: planning-and-status, platform-docs" in out
     assert "semantic extraction still required" in out
+
+
+def test_main_run_all_processes_docs_only_config_without_code_fallback(monkeypatch, tmp_path, capsys):
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {"docs": {"kind": "docs", "includes": ["docs/**"], "excludes": []}}
+    }))
+    rebuilt = []
+    prepared = []
+    monkeypatch.setattr("graphify.watch._rebuild_code", lambda *args, **kwargs: rebuilt.append(kwargs) or True)
+    monkeypatch.setattr("graphify.multimodal.prepare_profile_run", lambda path, **kwargs: prepared.append(kwargs) or {"prompts_path": "prompts.json"})
+    monkeypatch.setattr(sys, "argv", ["graphify", "run", "all", str(tmp_path)])
+
+    main()
+
+    assert rebuilt == []
+    assert [item["profile"] for item in prepared] == ["docs"]
+    assert "semantic extraction still required" in capsys.readouterr().out
+
+
+def test_main_run_all_still_processes_docs_when_code_group_fails(monkeypatch, tmp_path):
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {
+            "runtime": {"kind": "code", "includes": ["src/**"], "excludes": []},
+            "docs": {"kind": "docs", "includes": ["docs/**"], "excludes": []},
+        }
+    }))
+    prepared = []
+    monkeypatch.setattr("graphify.watch._rebuild_code", lambda *args, **kwargs: False)
+    monkeypatch.setattr("graphify.multimodal.prepare_profile_run", lambda path, **kwargs: prepared.append(kwargs["profile"]) or {"prompts_path": "prompts.json"})
+    monkeypatch.setattr(sys, "argv", ["graphify", "run", "all", str(tmp_path)])
+
+    with pytest.raises(SystemExit, match="1"):
+        main()
+
+    assert prepared == ["docs"]
+
+
+def test_main_run_docs_with_no_matching_profiles_is_successful_noop(tmp_path, monkeypatch, capsys):
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {"runtime": {"kind": "code", "includes": ["src/**"], "excludes": []}}
+    }))
+    monkeypatch.setattr(sys, "argv", ["graphify", "run", "docs", str(tmp_path)])
+
+    main()
+
+    assert "nothing to do" in capsys.readouterr().out
 
 
 def test_main_run_docs_auto_finalizes_from_default_results_dir(monkeypatch, tmp_path, capsys):

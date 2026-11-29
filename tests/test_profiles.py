@@ -6,12 +6,33 @@ from graphify.profiles import (
     infer_graph_profile_kind,
     list_profiles_for_run,
     load_graph_profiles,
+    normalize_graph_profiles,
     resolve_graph_profile,
+    save_graph_profiles,
 )
 
 
 def test_load_graph_profiles_returns_empty_when_missing(tmp_path):
     assert load_graph_profiles(tmp_path) == {}
+
+
+def test_reviewed_profile_mapping_requires_key_at_cli_boundary_and_nonempty_for_save(tmp_path):
+    with pytest.raises(ValueError, match="at least one profile"):
+        save_graph_profiles(tmp_path, {})
+
+    with pytest.raises(ValueError, match="object at 'profiles'"):
+        normalize_graph_profiles(None, require_nonempty=True)
+
+
+def test_save_graph_profiles_validates_before_atomic_replacement(tmp_path):
+    target = tmp_path / ".graphifyprofiles.json"
+    original = b'{"profiles":{"stable":{"kind":"code","includes":["src/**"],"excludes":[]}}}\n'
+    target.write_bytes(original)
+
+    with pytest.raises(ValueError, match="includes must be a list of strings"):
+        save_graph_profiles(tmp_path, {"bad": {"includes": "src/**"}})
+
+    assert target.read_bytes() == original
 
 
 def test_resolve_graph_profile_reads_profile_config(tmp_path):

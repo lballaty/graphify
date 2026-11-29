@@ -93,11 +93,14 @@ Graphify can also be used directly against any target repo or directory path:
 
 ```bash
 graphify build-profiles /path/to/repo
-graphify build-profiles /path/to/repo --rename core=runtime
+graphify build-profiles /path/to/repo --accept-proposal
+graphify build-profiles /path/to/repo --accept-proposal --rename core=runtime
 graphify discover-profiles /path/to/repo
 graphify discover-profiles /path/to/repo --rename core=runtime
 graphify discover-profiles /path/to/repo --write
 graphify discover-profiles /path/to/repo --write --rename core=runtime
+graphify discover-profiles /path/to/repo --proposal-file /tmp/reviewed-profiles.json --write
+graphify discover-profiles /path/to/repo --rediscover
 graphify run code /path/to/repo
 graphify run docs /path/to/repo
 graphify run all /path/to/repo
@@ -122,46 +125,51 @@ Recommended multi-profile flow:
    - which directories should be merged into one profile
    - which paths should be excluded from graphing
    - whether proposed names like `core` should be renamed to repo-specific names like `platform-backend`, `platform-ui`, or `docs-reader`
-3. Persist only the confirmed proposal into the target repo:
+3. If the proposal needs edits to profile boundaries, create a reviewed JSON file using the documented `.graphifyprofiles.json` shape, then preview and persist it explicitly:
+   `graphify discover-profiles /path/to/repo --proposal-file /path/to/reviewed-profiles.json`
+   `graphify discover-profiles /path/to/repo --proposal-file /path/to/reviewed-profiles.json --write`
+   If the heuristic proposal is already acceptable, persist only that configuration:
    `graphify discover-profiles /path/to/repo --write`
    If you want to rename the proposed profiles before saving them, add one or more rename overrides:
    `graphify discover-profiles /path/to/repo --write --rename core=runtime --rename training=model-training`
-4. Or, for a first-time repo where the initial proposal is already acceptable, you can go directly from discovery to saved outputs:
+4. Build the saved code profiles as a separate action:
    `graphify build-profiles /path/to/repo`
-   `graphify build-profiles /path/to/repo --rename core=runtime`
-5. Rebuild individual graph views later as needed:
+5. For scripts that intentionally accept heuristic boundaries and need one command to save and build on a fresh root, opt in explicitly:
+   `graphify build-profiles /path/to/repo --accept-proposal`
+   `graphify build-profiles /path/to/repo --accept-proposal --rename core=runtime`
+6. Rebuild individual graph views later as needed:
    `graphify rebuild-code /path/to/repo --profile core`
    `graphify rebuild-code /path/to/repo --profile training`
-6. For a grouped refresh once saved profile metadata is in place, use the higher-level commands:
+7. For a grouped refresh once saved profile metadata is in place, use the higher-level commands:
    `graphify run code /path/to/repo`
    `graphify run docs /path/to/repo`
    `graphify run all /path/to/repo`
    `graphify update all /path/to/repo`
-   `run code` refreshes saved code-oriented profiles, `run docs` prepares docs/mixed/planning profiles and finalizes them when semantic results are supplied, and `run all` combines both paths.
-7. For multimodal-heavy profiles, prepare the profile-scoped run state and semantic prompt artifacts first:
+   `run code` refreshes saved code-oriented profiles, `run docs` prepares docs/mixed/planning profiles and finalizes them when semantic results are supplied, and `run all` processes both groups independently so one missing or failed group does not prevent the other from running.
+8. For multimodal-heavy profiles, prepare the profile-scoped run state and semantic prompt artifacts first:
    `graphify prepare-profile /path/to/repo --profile platform-docs --deep-mode`
    This writes `detection.json`, `ast.json`, semantic cache/chunk state, and `semantic-prompts.json` under `graphify-out/<profile>/.graphify-state/`.
    It also writes per-chunk prompt files under `graphify-out/<profile>/.graphify-state/semantic-prompts/` and creates the default result-drop directory `graphify-out/<profile>/.graphify-state/semantic-results/`.
-8. After semantic extraction results are available, finalize the prepared profile run:
+9. After semantic extraction results are available, finalize the prepared profile run:
    `graphify finalize-profile /path/to/repo --profile platform-docs --semantic /tmp/platform-docs-semantic.json`
    or point at a directory of batch-result JSON files:
    `graphify finalize-profile /path/to/repo --profile platform-docs --semantic /tmp/platform-docs-batches`
    If you placed JSON batch results into the default `semantic-results/` directory, `--semantic` can be omitted:
    `graphify finalize-profile /path/to/repo --profile platform-docs`
    The semantic input can be one merged payload, a list of chunk payloads, or a directory of JSON batch files.
-9. If some semantic batches timed out or failed, you can still finalize with the original Graphify failure policy:
+10. If some semantic batches timed out or failed, you can still finalize with the original Graphify failure policy:
    `graphify finalize-profile /path/to/repo --profile platform-docs --semantic /tmp/platform-docs-batches --allow-partial --max-failed-chunks 2`
    This keeps partial success explicit instead of silently ignoring missing chunks.
 
-When `--write` is used, Graphify saves the confirmed profiles into the target repo as `.graphifyprofiles.json` so future rebuilds are repeatable.
+`discover-profiles` always prints one JSON object to stdout. It is read-only unless `--write` is supplied; `--write` saves only `.graphifyprofiles.json`, never graph outputs. `--proposal-file FILE` validates a reviewed config before preview or persistence, requires a nonempty `profiles` object, and rejects malformed input before writing. For safety, an empty profile list cannot be persisted.
 
-If the target repo already has `.graphifyprofiles.json` and/or `graphify-out/index.json`, Graphify now detects that existing state and reuses it by default when rebuilding named profile outputs. To force a full rediscovery, remove the saved profile file and prior `graphify-out/` outputs first.
+If the target repo already has `.graphifyprofiles.json` and/or `graphify-out/index.json`, Graphify detects and preserves that state. Use `discover-profiles --rediscover` to inspect fresh heuristic candidates even when saved profiles exist; it is read-only unless combined with `--write`, and does not delete old graph outputs or index entries.
 
-`build-profiles` also accepts `--rename old=new` for first-time runs, so you can go directly from discovery to saved, user-confirmed profile names in one command. When Graphify is reusing an existing `.graphifyprofiles.json`, renames are rejected to avoid silently changing established targets.
+**Command behavior change:** on a fresh root, `build-profiles PATH` now prints a proposal, writes nothing, and exits with status 2 so callers can require review. Previously documented bare `build-profiles` and `build-profiles --rename` flows no longer save or generate outputs. Use `discover-profiles --write` followed by a separate build, or explicitly opt into the previous one-command heuristic behavior with `build-profiles PATH --accept-proposal` (and optional `--rename`). With an existing config, `build-profiles` reuses only `kind=code` profiles and names skipped non-code profiles with the next grouped command.
 
 For complex repos, the intended workflow is assistant-guided review before `--write` or `build-profiles`. This matters when a dominant subtree can hide important internal boundaries such as AI backends, edge functions, database/schema areas, Flutter or other frontends, and large testing surfaces.
 
-Today, `build-profiles` reuses the fast code-only rebuild path under the hood. In practice, that means it is currently suitable for code-buildable profiles. Documentation-heavy or mixed multimodal profiles should use the `prepare-profile` / `finalize-profile` path, which now scopes the original multimodal Graphify flow to a named profile.
+`build-profiles` uses the fast code-only rebuild path. Documentation-heavy or mixed multimodal profiles are prepared and finalized by `run docs`, `run all`, or the profile-scoped `prepare-profile` / `finalize-profile` commands.
 
 ### Make your assistant always use the graph (recommended)
 

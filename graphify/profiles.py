@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import tempfile
 
 from graphify.index import validate_graph_output_name
 
@@ -157,8 +159,15 @@ def load_graph_profiles(root: str | Path, profiles_path: str | Path = GRAPHIFY_P
 
     data = json.loads(config_path.read_text(encoding="utf-8"))
     profiles = data.get("profiles", {})
+    return normalize_graph_profiles(profiles)
+
+
+def normalize_graph_profiles(profiles: object, *, require_nonempty: bool = False) -> dict[str, dict]:
+    """Validate and normalize a profile mapping, retaining legacy kind inference."""
     if not isinstance(profiles, dict):
         raise ValueError("Profile config must contain an object at 'profiles'.")
+    if require_nonempty and not profiles:
+        raise ValueError("Profile config must contain at least one profile.")
 
     normalized: dict[str, dict] = {}
     for name, raw in profiles.items():
@@ -193,6 +202,29 @@ def load_graph_profiles(root: str | Path, profiles_path: str | Path = GRAPHIFY_P
             "kind": normalized_kind,
         }
     return normalized
+
+
+def save_graph_profiles(root: str | Path, profiles: object, profiles_path: str | Path = GRAPHIFY_PROFILES_PATH) -> Path:
+    """Atomically save a fully validated, nonempty profile mapping."""
+    normalized = normalize_graph_profiles(profiles, require_nonempty=True)
+    root_path = Path(root).resolve()
+    target = Path(profiles_path)
+    if not target.is_absolute():
+        target = root_path / target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False) as temp:
+            temp_name = temp.name
+            json.dump({"profiles": normalized}, temp, indent=2, sort_keys=True)
+            temp.write("\n")
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp_name, target)
+    finally:
+        if temp_name and os.path.exists(temp_name):
+            os.unlink(temp_name)
+    return target
 
 
 def resolve_graph_profile(root: str | Path, name: str) -> dict:

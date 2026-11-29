@@ -1,6 +1,6 @@
 plan_id: graphify-profile-proposal-workflow-2026-11-29
 title: Make multi-profile discovery reviewable and reusable from any target root
-status: revised-after-verifier-34; requires-controller-go-for-cli-interface-change
+status: complete; full-suite-verified
 created: 2026-11-29
 owner: graphify-lead-92369b
 source: TODO.md; global-fleet-controller assignment gfc-2026-11-29-graphify-profiles-plan
@@ -70,7 +70,7 @@ chosen_proposal_interfaces:
     - "Fresh root: build-profiles prints one proposal JSON object on stdout and next-step instructions on stderr, exits with status 2 to signal confirmation is required, and writes neither config nor graph outputs. The user first runs discover-profiles with --write; a separate later build-profiles command builds saved code profiles. Legacy build-profiles --rename previews the renamed proposal only and prints the equivalent discover-profiles --write command."
     - "Existing saved config: ordinary discover-profiles returns saved definitions. Use --rediscover for fresh heuristic candidates; --write is required to replace saved config. A proposal-file plus --write is an explicit reviewed replacement."
     - "Index-only root: discover-profiles reports existing indexed graphs and returns heuristic candidates read-only. --write saves config only. build-profiles without saved config previews and exits without touching old outputs; after confirmed persistence, a separate build refreshes selected code profiles."
-    - "The assistant must obtain user agreement on names, purposes, includes, excludes, and profile boundaries before invoking --write or any build command. Omitting --write is the cancel/inspect path and leaves filesystem bytes unchanged."
+    - "The assistant must obtain user agreement on names, purposes, includes, excludes, and profile boundaries before invoking --write. A separate build/run follows confirmed persistence. Scripts may opt into the heuristic persist-and-build shortcut only with the explicit --accept-proposal flag. Omitting --write is the cancel/inspect path and leaves filesystem bytes unchanged."
     - "Existing graph output files are never deleted implicitly."
   profile_routing:
     build_profiles: "Build only kind=code profiles. If docs, mixed, or planning profiles are present, skip them by name and print the correct graphify run docs TARGET_ROOT or graphify run all TARGET_ROOT next command. A docs-only saved config is a successful no-op with that guidance."
@@ -149,6 +149,28 @@ implementation_steps_after_verifier:
     fatal_on_failure: true
 
 review_gate:
-  - "Controller agreed to steps 1-3 under gfc-2026-11-29-graphify-profiles-plan. Submit this committed specification to verifier -34."
-  - "Do not begin implementation_steps_after_verifier until verifier acceptance and explicit controller GO."
-  - "Verifier -34 required the new --rediscover command and first-run command behavior to change. Because these alter the user-facing CLI contract, submit this revision to the controller for GO before implementation."
+  - "Verifier -34 revisions were incorporated in commit 0a1bd1c; controller gave BUILD GO at 2026-11-29 21:00 UTC under gfc-2026-11-29-graphify-profiles-go, conditioned on documenting an explicit one-command --accept-proposal path."
+  - "The compatibility condition is met: --accept-proposal saves heuristic definitions and builds code profiles only on a fresh config; README and both skill surfaces explain the path and the changed bare build-profiles behavior."
+
+implementation_record:
+  changed_files:
+    - graphify/discover.py
+    - graphify/profiles.py
+    - graphify/__main__.py
+    - tests/test_discover.py
+    - tests/test_profiles.py
+    - tests/test_main.py
+    - README.md
+    - graphify/skill.md
+    - graphify/skill-codex.md
+    - TODO.md
+  compatibility:
+    - "The discover-profiles stdout JSON object and graph/index schemas are unchanged."
+    - "Existing legacy profile configs continue to infer kind when omitted."
+    - "The deterministic heuristic itself is unchanged; rediscovery selects those fresh candidates without changing the default saved-profile preference."
+    - "No generated graph outputs were written in the Graphify repository during implementation."
+  verification:
+    focused_tests: "45 passed on the local Python 3.14.3 environment."
+    full_suite_python_310: "596 passed on Python 3.10.10."
+    full_suite_python_314: "596 passed on Python 3.14.9."
+    diff_check: "git diff --check passed."

@@ -1,12 +1,11 @@
 """Deterministic helpers for proposing graph profiles from a target repo."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from graphify.detect import CODE_EXTENSIONS, _is_noise_dir, _load_graphifyignore, collect_code_files
 from graphify.index import GRAPH_INDEX_PATH, load_graph_index, validate_graph_output_name
-from graphify.profiles import load_graph_profiles
+from graphify.profiles import load_graph_profiles, save_graph_profiles
 
 
 GRAPHIFY_PROFILES_PATH = ".graphifyprofiles.json"
@@ -87,7 +86,7 @@ def _visible_top_level_dirs(root: Path) -> list[Path]:
     return sorted(dirs)
 
 
-def discover_profiles(root: str | Path) -> dict:
+def discover_profiles(root: str | Path, *, rediscover: bool = False) -> dict:
     """Return a deterministic candidate profile proposal for a target repo."""
     root_path = Path(root).resolve()
     existing_profiles = load_graph_profiles(root_path)
@@ -145,7 +144,7 @@ def discover_profiles(root: str | Path) -> dict:
         "visible_top_level_dirs": [path.name for path in visible_dirs],
         "profiles": profiles,
     }
-    if existing_profiles:
+    if existing_profiles and not rediscover:
         result["profiles"] = existing_profiles
         result["proposal_source"] = "saved"
     else:
@@ -210,12 +209,4 @@ def save_discovered_profiles(
     profiles_path: str | Path = GRAPHIFY_PROFILES_PATH,
 ) -> Path:
     """Persist a discovered profile proposal into the target repo."""
-    root_path = Path(root).resolve()
-    target = Path(profiles_path)
-    if not target.is_absolute():
-        target = root_path / target
-    target.write_text(
-        json.dumps({"profiles": proposal.get("profiles", {})}, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    return target
+    return save_graph_profiles(root, proposal.get("profiles"), profiles_path)

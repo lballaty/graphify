@@ -63,7 +63,7 @@
     - current finalized size: `13230` nodes, `25988` edges, `1340` communities
   - `graphify-out/index.json` in `xLLMArionComply` has now been rechecked after finalization and points `full-first-party` at the current multimodal output
 
-- Clarify and preserve the intended multi-profile workflow
+- [x] Clarify and preserve the intended multi-profile workflow (2026-11-29 profile-proposal workflow)
   - graphify must work against any target repo or directory by being given only the target root path
   - step 1 is target-repo analysis to determine whether multiple architectural graph views are needed
   - step 2 is collaboration with the user to confirm which profiles should exist and what each is for
@@ -72,12 +72,12 @@
   - that collaboration step must allow the proposed profile names to be adjusted before the generated profile config is written and before outputs are built
   - only after that should graphify generate or refresh the actual graph outputs under the target repo's `graphify-out/`
   - the generated outputs must be usable later by agents via `graphify-out/index.json`
-- Enforce the intended boundary: no repo-specific integration should be required up front
+- [x] Enforce the intended boundary: no repo-specific integration should be required up front
   - no repo-local wrappers should be required
   - profile discovery, proposal, and generation logic must live inside graphify itself
   - target repos should start as inputs via root path, not pre-integrated extension surfaces
   - a repo-local profile config such as `.graphifyprofiles.json` is acceptable only as a generated, user-confirmed artifact of graphify's own workflow
-- Verify current implementation against that intended workflow
+- [x] Verify current implementation against that intended workflow (workflow contracts and output schemas preserved; see `plans/plan-2026-11-29-profile-proposal-workflow.yaml`)
   - what is already generic and reusable
   - what still assumes pre-existing repo-local profile config
   - what repo-specific work needs to be reverted because it violates the intended boundary
@@ -91,9 +91,9 @@
 - Handle repos that already have graphify state
   - if the target repo already has `.graphifyprofiles.json`, graphify should detect it and offer to reuse it rather than immediately rediscovering profiles
   - if the target repo already has `graphify-out/index.json` and existing outputs, graphify should detect them and offer to refresh those graph targets
-  - the explicit rediscovery path should remain possible by removing `.graphifyprofiles.json` and prior `graphify-out/` outputs before running discovery again
+  - the explicit `discover-profiles --rediscover` path regenerates candidates while preserving the saved config, graph files, and index entries; `--write` persists config only
   - default behavior should favor reusing existing saved profiles and refreshing existing outputs over silently replacing them with a new proposal
-- Update user-facing docs and assistant instructions to reflect the intended workflow
+- [x] Update user-facing docs and assistant instructions to reflect the intended workflow
   - direct CLI usage against arbitrary target paths
   - Claude Code usage
   - Codex usage
