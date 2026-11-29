@@ -74,7 +74,7 @@ The security helpers cover the URL fetch, MCP graph path, and display-label boun
 - URLs → `validate_url()` (http/https only) + pinned transport (captures public DNS answers and connects only to them; validates and repins every redirect)
 - HTTPS → original URL hostname retained for SNI and certificate validation while the socket connects to the captured address
 - Configured proxies → fail closed before network access when a request would use the proxy; `NO_PROXY` bypasses still use the pinned transport
-- Video URLs → Python-version-specific yt-dlp pins and an exclusive Graphify request handler for extractor, follow-up, redirect, manifest, and fragment requests; unsupported versions and active proxy routes fail clearly
+- Video URLs → Python-version-specific yt-dlp pins and an exclusive Graphify request handler for extractor, follow-up, redirect, manifest, and fragment requests; unsupported versions, active proxy routes, explicit external downloaders, and automatic FFmpeg fallbacks fail clearly
 - Fetched content → `safe_fetch()` / `safe_fetch_text()` (decoded-body size cap, timeout, HTTP status handling)
 - Graph file paths → `validate_graph_path()` (must resolve inside `graphify-out/`)
 - Node labels → `sanitize_label()` (strips control chars, caps 256 chars; HTML sinks escape separately)
