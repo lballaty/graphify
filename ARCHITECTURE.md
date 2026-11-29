@@ -29,6 +29,7 @@ The core extraction and graph stages communicate through plain Python dicts and 
 | `ingest.py` | `ingest(url, ...)` | URL → file saved to corpus dir |
 | `cache.py` | `check_semantic_cache / save_semantic_cache` | files → (cached, uncached) split |
 | `security.py` | validation and pinned URL transport | URL / graph path / label → pinned response, validated value, or raises |
+| `workload_limits.py` | per-input resource policy | input metadata and configured ceilings → validated budget or a clear per-input rejection |
 | `validate.py` | `validate_extraction(data)` | extraction dict → raises on schema errors |
 | `serve.py` | `serve(graph_path)` | graph file path → MCP stdio server |
 | `watch.py` | `watch(root, flag_path)` | directory → writes flag file on change |
@@ -79,8 +80,10 @@ The security helpers cover the URL fetch, MCP graph path, and display-label boun
 - Graph file paths → `validate_graph_path()` (must resolve inside `graphify-out/`)
 - Node labels → `sanitize_label()` (strips control chars, caps 256 chars; HTML sinks escape separately)
 - Embedded HTML graph data → script-safe JSON escaping; vis-network asset pinned with SRI
+- Detected inputs → `workload_limits.py` validates byte, expansion, text, page, pixel, duration, elapsed-time, and accounted-data ceilings before cache or semantic-provider handoff; rejected inputs are skipped whole with a warning
+- Office conversions and transcripts → sibling temporary file plus atomic replace, preserving the previous complete output if publication fails
 
-These helpers do not establish data classification, tenant isolation, prompt-injection safety, or service authentication. Proxy routes are intentionally unsupported until a separately reviewed transport can enforce destination pinning through the proxy. Download size and socket timeout settings do not bound total processing time or memory. See `SECURITY.md` for the threat model and deployment requirements.
+These helpers do not establish data classification, tenant isolation, prompt-injection safety, or service authentication. Proxy routes are intentionally unsupported until a separately reviewed transport can enforce destination pinning through the proxy. The 900-second and 512-MiB budgets apply per input; time enforcement is cooperative and accounted working data is not a hard RSS limit. See `README.md` for defaults and overrides and `SECURITY.md` for the threat model and deployment requirements.
 
 See `SECURITY.md` for the full threat model.
 

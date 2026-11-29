@@ -20,6 +20,7 @@
 - Extended index entries to track optional `graph.html` / `graph.graphml` outputs
 - Added coverage for profile rebuilds, CLI parsing, and index metadata
 - Added profile kind metadata support (`code`, `docs`, `mixed`, `planning`)
+- Added per-input workload limits for detected files, Office/PDF extraction, image handoff, and media transcription; Office sidecars and transcripts publish atomically
 - Added high-level `graphify run <code|docs|all>` and `graphify update <code|docs|all>` commands
 - Updated repo-local `graphify-out/README.md` generation to document the higher-level run/update commands
 - Standardized multimodal state handoff directories under `.graphify-state/semantic-prompts/` and `.graphify-state/semantic-results/`
@@ -31,6 +32,7 @@
 ## Next
 
 - [x] Security follow-up: replace the URL validation-plus-independent-DNS-resolution path with a transport that pins the validated address, and apply equivalent egress controls to `yt-dlp` — completed 2026-11-29.
+- [x] Security follow-up: bound parser and media workloads without changing graph output schemas — completed 2026-11-29.
 
 - Capture current `xLLMArionComply` verification state so the final multimodal pass can resume cleanly
   - finalized usable profiles:
@@ -116,7 +118,6 @@
   - consider adding ignore coverage for these kinds of local-only artifacts if they are likely to recur
 - Revert repo-specific integration assumptions that are not part of the core graphify design
 
-- Security follow-up: add bounded-workload controls for PDF, Office, image, and transcription processing without changing default graph schemas.
 - Performance follow-up: reuse one root detection pass across grouped profile runs and cache immutable MCP token/search indexes.
 
 - Optional future work: surface named profiles in the higher-level skill command itself, not just `graphify.watch` and `graphify rebuild-code`
