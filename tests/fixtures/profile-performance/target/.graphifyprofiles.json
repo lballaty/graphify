@@ -1,0 +1,16 @@
+{
+  "profiles": {
+    "docs": {
+      "kind": "docs",
+      "includes": ["docs/**"],
+      "excludes": [],
+      "purpose": "Performance fixture documentation"
+    },
+    "planning": {
+      "kind": "planning",
+      "includes": ["plans/**"],
+      "excludes": [],
+      "purpose": "Performance fixture planning"
+    }
+  }
+}

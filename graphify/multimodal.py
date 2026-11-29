@@ -33,6 +33,7 @@ def prepare_profile_run(
     follow_symlinks: bool = False,
     chunk_size: int = 22,
     deep_mode: bool = False,
+    detection_snapshot: dict | None = None,
 ) -> dict:
     """Prepare multimodal profile-scoped extraction state and prompt artifacts."""
     from graphify.pipeline import (
@@ -43,7 +44,12 @@ def prepare_profile_run(
     )
 
     root_path = Path(root).resolve()
-    prepared = detect_for_profile(root_path, profile=profile, follow_symlinks=follow_symlinks)
+    prepared = detect_for_profile(
+        root_path,
+        profile=profile,
+        follow_symlinks=follow_symlinks,
+        detection_snapshot=detection_snapshot,
+    )
     detection = prepared["detection"]
     ast = extract_structural_from_detection(detection)
     semantic = prepare_semantic_extraction(detection, root=root_path, chunk_size=chunk_size)

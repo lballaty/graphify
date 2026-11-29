@@ -4,6 +4,7 @@ from graphify.cache import save_cached
 from graphify.pipeline import (
     build_graph_outputs,
     combine_semantic_chunk_results,
+    create_profile_detection_snapshot,
     detect_for_profile,
     extract_structural_from_detection,
     finalize_profile_extraction,
@@ -239,6 +240,114 @@ def test_detect_for_profile_filters_saved_named_profile(tmp_path):
     assert result["excludes"] == ["training/**"]
     assert result["detection"]["files"]["code"] == [str(src / "main.py")]
     assert result["detection"]["files"]["document"] == []
+
+
+def test_shared_detection_snapshot_matches_independent_profiles_and_rejections(tmp_path, monkeypatch):
+    profiles = {
+        "docs": {
+            "includes": ["docs/**"],
+            "excludes": ["docs/private/**"],
+            "purpose": "Documentation",
+        },
+        "planning": {
+            "kind": "planning",
+            "includes": ["plans/**"],
+            "excludes": [],
+            "purpose": "Planning",
+        },
+    }
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({"profiles": profiles}))
+    for relative, contents in {
+        "src/app.py": "def start():\n    return 1\n",
+        "docs/guide.md": "# Guide\nChosen documentation input.\n",
+        "docs/large.md": "# Large\nRejected documentation input.\n",
+        "docs/private/secret.md": "# Secret\nExcluded documentation input.\n",
+        "plans/roadmap.md": "# Roadmap\nChosen planning input.\n",
+        "plans/large.md": "# Long plan\nRejected planning input.\n",
+    }.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+
+    calls = []
+
+    def fake_detect(root, *, follow_symlinks=False, _workload_skips_out=None):
+        calls.append((root, follow_symlinks))
+        if _workload_skips_out is not None:
+            _workload_skips_out.extend([
+                {"path": str(tmp_path / "docs/large.md"), "message": "docs selected rejection"},
+                {"path": str(tmp_path / "docs/private/secret.md"), "message": "docs excluded rejection"},
+                {"path": str(tmp_path / "plans/large.md"), "message": "planning selected rejection"},
+            ])
+        return {
+            "files": {
+                "code": [str(tmp_path / "src/app.py")],
+                "document": [
+                    str(tmp_path / "docs/guide.md"),
+                    str(tmp_path / "docs/large.md"),
+                    str(tmp_path / "docs/private/secret.md"),
+                    str(tmp_path / "plans/roadmap.md"),
+                    str(tmp_path / "plans/large.md"),
+                ],
+                "paper": [],
+                "image": [],
+                "video": [],
+            },
+            "total_files": 6,
+            "total_words": 40,
+            "needs_graph": False,
+            "warning": None,
+            "graphifyignore_patterns": 0,
+        }
+
+    monkeypatch.setattr("graphify.detect.detect", fake_detect)
+    independent = {
+        name: detect_for_profile(tmp_path, profile=name)["detection"]
+        for name in profiles
+    }
+    assert len(calls) == 2
+
+    calls.clear()
+    snapshot = create_profile_detection_snapshot(tmp_path)
+    shared = {
+        name: detect_for_profile(
+            tmp_path,
+            profile=name,
+            detection_snapshot=snapshot,
+        )["detection"]
+        for name in profiles
+    }
+
+    assert len(calls) == 1
+    assert shared == independent
+    assert shared["docs"]["files"]["document"] == [
+        str(tmp_path / "docs/guide.md"),
+        str(tmp_path / "docs/large.md"),
+    ]
+    assert "docs selected rejection" in shared["docs"]["warning"]
+    assert "docs excluded rejection" not in shared["docs"]["warning"]
+    assert shared["planning"]["files"]["document"] == [
+        str(tmp_path / "plans/roadmap.md"),
+        str(tmp_path / "plans/large.md"),
+    ]
+    assert "planning selected rejection" in shared["planning"]["warning"]
+
+
+def test_detection_snapshot_rejects_different_root_or_symlink_mode(tmp_path):
+    snapshot = create_profile_detection_snapshot(tmp_path)
+    try:
+        detect_for_profile(tmp_path / "other", detection_snapshot=snapshot)
+    except ValueError as exc:
+        assert "does not match" in str(exc)
+    else:
+        raise AssertionError("snapshot must not be reused for a different root")
+
+    try:
+        detect_for_profile(tmp_path, follow_symlinks=True, detection_snapshot=snapshot)
+    except ValueError as exc:
+        assert "does not match" in str(exc)
+    else:
+        raise AssertionError("snapshot must not be reused with a different symlink mode")
 
 
 def test_extract_structural_from_detection_returns_empty_payload_without_code():

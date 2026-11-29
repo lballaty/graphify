@@ -2,6 +2,10 @@
 
 Full release notes with details on each version: [GitHub Releases](https://github.com/safishamsi/graphify/releases)
 
+## 0.3.35
+
+- Perf: Reuse one canonical-root detection snapshot across grouped docs, mixed, and planning profile runs while retaining profile-specific filtering.
+
 ## 0.3.34
 
 - Add: Reviewed profile proposals, nested monorepo discovery, and explicit proposal acceptance when building profiles.

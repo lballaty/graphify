@@ -65,7 +65,7 @@ invariants:
   - "Do not cache across separate invocations; every invocation observes file changes present at its start."
   - "For independent and shared grouped paths, compare prompts, graph/report content, and index entries; retain and verify an unrelated pre-existing index entry."
   - "Before the second invocation, separately change, add, and remove source files; each run/update output must reflect the current tree and must not reuse the prior invocation's snapshot."
-  - "Preserve graph, report, semantic prompt/result, index, and saved-profile schemas and output locations; grouped CLI stdout remains exactly one JSON object."
+  - "Preserve graph, report, semantic prompt/result, index, and saved-profile schemas and output locations; retain the existing discover-profiles single-JSON-object stdout contract, while run/update keep their established human-readable output."
   - "For MCP, repeat all 20 fixture queries against one loaded graph, then query a second graph with different labels; indexed and unindexed results stay equal and no labels or index entries leak between graphs."
   - "The per-server index is discarded with its graph/server."
   - "No target-repo wrappers, external provider client, or additional persistent state are introduced."
@@ -75,7 +75,7 @@ plan:
     - "The checked-in offline fixture reproduces the workload on Python 3.10 and 3.14; medians are reported separately and timing is not a deterministic gate."
     - "A grouped run/update calls raw detect exactly once for N multimodal profiles; independent and shared detections and downstream prompts, graphs/reports, and index entries are equal, including the unrelated existing index entry."
     - "Selected/excluded files and original-path workload rejections match between independent and shared execution."
-    - "A subsequent invocation after source change, addition, and removal reflects those edits; grouped stdout is one JSON object."
+    - "A subsequent invocation after source change, addition, and removal reflects those edits; the existing discover-profiles single-object stdout test still passes."
     - "Repeated MCP queries against one loaded graph and then a second graph with different labels return equal indexed/unindexed results with isolated indexes."
   steps:
     - id: make-benchmark-reproducible

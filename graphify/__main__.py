@@ -745,6 +745,12 @@ def _run_high_level(
         "Preparing multimodal profiles: "
         + ", ".join(profile["name"] for profile in docs_profiles)
     )
+    from graphify.pipeline import create_profile_detection_snapshot
+
+    detection_snapshot = create_profile_detection_snapshot(
+        root_path,
+        follow_symlinks=follow_symlinks,
+    )
     docs_ok = True
     for profile in docs_profiles:
         prepared = prepare_profile_run(
@@ -753,6 +759,7 @@ def _run_high_level(
             follow_symlinks=follow_symlinks,
             chunk_size=chunk_size,
             deep_mode=deep_mode,
+            detection_snapshot=detection_snapshot,
         )
         semantic_input = _find_semantic_input_for_profile(root_path, semantic_root, profile["name"])
         if semantic_input is not None:

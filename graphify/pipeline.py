@@ -49,19 +49,25 @@ def detect_for_profile(
     *,
     profile: str | None = None,
     follow_symlinks: bool = False,
+    detection_snapshot: dict | None = None,
 ) -> dict:
     """Run Graphify detection, optionally filtered through a saved named profile."""
-    from graphify.detect import detect
     from graphify.index import validate_graph_output_name
     from graphify.profiles import resolve_graph_profile
 
     root_path = Path(root).resolve()
-    workload_skips: list[dict[str, str]] = []
-    detection = detect(
-        root_path,
-        follow_symlinks=follow_symlinks,
-        _workload_skips_out=workload_skips,
-    )
+    if detection_snapshot is None:
+        detection_snapshot = create_profile_detection_snapshot(
+            root_path,
+            follow_symlinks=follow_symlinks,
+        )
+    elif (
+        detection_snapshot.get("root") != root_path
+        or detection_snapshot.get("follow_symlinks") != follow_symlinks
+    ):
+        raise ValueError("Detection snapshot does not match the resolved root and symlink mode.")
+    detection = detection_snapshot["detection"]
+    workload_skips = detection_snapshot["workload_skips"]
 
     include_patterns: list[str] = []
     exclude_patterns: list[str] = []
@@ -92,6 +98,29 @@ def detect_for_profile(
         "includes": include_patterns,
         "excludes": exclude_patterns,
         "detection": detection,
+    }
+
+
+def create_profile_detection_snapshot(
+    root: str | Path,
+    *,
+    follow_symlinks: bool = False,
+) -> dict:
+    """Detect a canonical root once for reuse across one grouped profile run."""
+    from graphify.detect import detect
+
+    root_path = Path(root).resolve()
+    workload_skips: list[dict[str, str]] = []
+    detection = detect(
+        root_path,
+        follow_symlinks=follow_symlinks,
+        _workload_skips_out=workload_skips,
+    )
+    return {
+        "root": root_path,
+        "follow_symlinks": follow_symlinks,
+        "detection": detection,
+        "workload_skips": workload_skips,
     }
 
 

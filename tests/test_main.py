@@ -471,8 +471,11 @@ def test_main_run_docs_prepares_multimodal_profiles(monkeypatch, tmp_path, capsy
     }))
     prepared = []
 
-    def fake_prepare(path, *, profile=None, follow_symlinks=False, chunk_size=22, deep_mode=False):
-        prepared.append((path, profile, chunk_size, deep_mode))
+    def fake_prepare(
+        path, *, profile=None, follow_symlinks=False, chunk_size=22, deep_mode=False,
+        detection_snapshot=None,
+    ):
+        prepared.append((path, profile, chunk_size, deep_mode, detection_snapshot))
         return {
             "metadata": {"profile_name": profile},
             "detection_path": tmp_path / "detection.json",
@@ -487,10 +490,12 @@ def test_main_run_docs_prepares_multimodal_profiles(monkeypatch, tmp_path, capsy
 
     main()
 
-    assert prepared == [
+    assert [item[:4] for item in prepared] == [
         (Path(str(tmp_path)), "planning-and-status", 10, True),
         (Path(str(tmp_path)), "platform-docs", 10, True),
     ]
+    assert prepared[0][4] is not None
+    assert prepared[0][4] is prepared[1][4]
     out = capsys.readouterr().out
     assert "Preparing multimodal profiles: planning-and-status, platform-docs" in out
     assert "semantic extraction still required" in out
@@ -551,7 +556,10 @@ def test_main_run_docs_auto_finalizes_from_default_results_dir(monkeypatch, tmp_
     prepared = []
     finalized = []
 
-    def fake_prepare(path, *, profile=None, follow_symlinks=False, chunk_size=22, deep_mode=False):
+    def fake_prepare(
+        path, *, profile=None, follow_symlinks=False, chunk_size=22, deep_mode=False,
+        detection_snapshot=None,
+    ):
         prepared.append(profile)
         results_dir = tmp_path / "graphify-out" / profile / ".graphify-state" / "semantic-results"
         results_dir.mkdir(parents=True, exist_ok=True)
@@ -594,6 +602,141 @@ def test_main_run_docs_auto_finalizes_from_default_results_dir(monkeypatch, tmp_
     assert prepared == ["platform-docs"]
     assert finalized == [("platform-docs", tmp_path / "graphify-out" / "platform-docs" / ".graphify-state" / "semantic-results")]
     assert "Finalized profile platform-docs" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["run", "update"])
+def test_grouped_docs_snapshot_preserves_outputs_and_unrelated_index(
+    command, monkeypatch, tmp_path, capsys
+):
+    from graphify.multimodal import finalize_profile_run, prepare_profile_run
+
+    profiles = {
+        "docs": {"kind": "docs", "includes": ["docs/**"], "excludes": [], "purpose": "Docs"},
+        "planning": {"kind": "planning", "includes": ["plans/**"], "excludes": [], "purpose": "Planning"},
+    }
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({"profiles": profiles}))
+    for relative, contents in {
+        "docs/guide.md": "# Guide\nDocumentation source.\n",
+        "docs/architecture.md": "# Architecture\nGraph output source.\n",
+        "plans/roadmap.md": "# Roadmap\nPlanning source.\n",
+        "plans/decision.md": "# Decision\nDesign source.\n",
+    }.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+
+    out = tmp_path / "graphify-out"
+    out.mkdir()
+    (out / "index.json").write_text(json.dumps({
+        "version": 1,
+        "graphs": {"unrelated": {"name": "unrelated", "graph_path": "graphify-out/unrelated/graph.json"}},
+    }))
+    result_payload = {
+        "nodes": [], "edges": [], "hyperedges": [], "input_tokens": 0, "output_tokens": 0,
+    }
+    for name in profiles:
+        prepared = prepare_profile_run(tmp_path, profile=name)
+        results_dir = prepared["results_dir"]
+        (results_dir / "chunk-001.json").write_text(json.dumps(result_payload))
+        finalize_profile_run(
+            tmp_path,
+            profile=name,
+            semantic_results_path=results_dir,
+            write_html=False,
+        )
+
+    def generated_state():
+        collected = {}
+        for name in profiles:
+            state = out / name / ".graphify-state"
+            collected[name] = {
+                "detection": json.loads((state / "detection.json").read_text()),
+                "prompts": (state / "semantic-prompts.json").read_bytes(),
+                "prompt_file": (state / "semantic-prompts" / "chunk-001.txt").read_bytes(),
+                "graph": json.loads((out / name / "graph.json").read_text()),
+                "report": (out / name / "GRAPH_REPORT.md").read_bytes(),
+            }
+        collected["index"] = json.loads((out / "index.json").read_text())
+        return collected
+
+    independent_outputs = generated_state()
+    assert "unrelated" in independent_outputs["index"]["graphs"]
+
+    import graphify.detect
+
+    original_detect = graphify.detect.detect
+    calls = []
+
+    def counted_detect(*args, **kwargs):
+        calls.append(args[0])
+        return original_detect(*args, **kwargs)
+
+    monkeypatch.setattr("graphify.detect.detect", counted_detect)
+    monkeypatch.setattr(sys, "argv", ["graphify", command, "docs", str(tmp_path), "--no-html"])
+    main()
+
+    assert len(calls) == 1
+    assert generated_state() == independent_outputs
+    assert "unrelated" in json.loads((out / "index.json").read_text())["graphs"]
+    capsys.readouterr()
+
+
+def test_grouped_docs_update_uses_fresh_detection_after_source_changes(monkeypatch, tmp_path, capsys):
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {
+            "docs": {"kind": "mixed", "includes": ["docs/**"], "excludes": [], "purpose": "Docs and code"},
+            "planning": {"kind": "planning", "includes": ["plans/**"], "excludes": [], "purpose": "Planning"},
+        }
+    }))
+    docs = tmp_path / "docs"
+    plans = tmp_path / "plans"
+    docs.mkdir()
+    plans.mkdir()
+    changed_code = docs / "source.py"
+    changed_code.write_text("def before_change():\n    return 1\n")
+    removed = docs / "removed.md"
+    removed.write_text("# Removed\n")
+    (plans / "plan.md").write_text("# Plan\n")
+
+    import graphify.detect
+
+    original_detect = graphify.detect.detect
+    calls = []
+
+    def counted_detect(*args, **kwargs):
+        calls.append(args[0])
+        return original_detect(*args, **kwargs)
+
+    monkeypatch.setattr("graphify.detect.detect", counted_detect)
+    monkeypatch.setattr(sys, "argv", ["graphify", "update", "docs", str(tmp_path), "--no-html"])
+    main()
+    first_detection = json.loads(
+        (tmp_path / "graphify-out" / "docs" / ".graphify-state" / "detection.json").read_text()
+    )
+    first_ast = json.loads(
+        (tmp_path / "graphify-out" / "docs" / ".graphify-state" / "ast.json").read_text()
+    )
+    assert len(calls) == 1
+    assert str(removed) in first_detection["files"]["document"]
+    assert any(node["label"] == "before_change()" for node in first_ast["nodes"])
+
+    changed_code.write_text("def after_change():\n    return 2\n")
+    removed.unlink()
+    added = docs / "added.md"
+    added.write_text("# Added\n")
+    main()
+    second_detection = json.loads(
+        (tmp_path / "graphify-out" / "docs" / ".graphify-state" / "detection.json").read_text()
+    )
+    second_ast = json.loads(
+        (tmp_path / "graphify-out" / "docs" / ".graphify-state" / "ast.json").read_text()
+    )
+    assert len(calls) == 2
+    assert str(removed) not in second_detection["files"]["document"]
+    assert str(added) in second_detection["files"]["document"]
+    assert any(node["label"] == "after_change()" for node in second_ast["nodes"])
+    assert not any(node["label"] == "before_change()" for node in second_ast["nodes"])
+    capsys.readouterr()
 
 
 def test_main_update_alias_uses_run_flow(monkeypatch, tmp_path):

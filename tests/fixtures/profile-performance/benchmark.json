@@ -1,0 +1,34 @@
+{
+  "graph_labels": [
+    "Profile Detection",
+    "Semantic Prompt",
+    "Search Index",
+    "Graph Output",
+    "Documentation Guide",
+    "Architecture Decision",
+    "Planning Roadmap",
+    "Profile Update"
+  ],
+  "mcp_queries": [
+    "profile detection",
+    "semantic prompt",
+    "search index",
+    "graph output",
+    "documentation guide",
+    "architecture decision",
+    "planning roadmap",
+    "profile update",
+    "detect profile",
+    "prepare prompt",
+    "reuse search",
+    "report graph",
+    "documentation files",
+    "architecture choice",
+    "planning workflow",
+    "update profile",
+    "graphify detection",
+    "MCP query index",
+    "semantic extraction",
+    "saved profile"
+  ]
+}

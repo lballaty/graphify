@@ -1,5 +1,6 @@
 """Tests for serve.py - MCP graph query helpers (no mcp package required)."""
 import json
+from pathlib import Path
 import pytest
 import networkx as nx
 from networkx.readwrite import json_graph
@@ -202,6 +203,45 @@ def test_cached_search_index_preserves_query_results():
     assert _score_nodes(G, terms, search_index) == _score_nodes(G, terms)
     assert _fuzzy_node_ids(G, terms, vocab=search_index["vocab"]) == _fuzzy_node_ids(G, terms)
     assert _find_node(G, "clustr", search_index) == _find_node(G, "clustr")
+
+
+def test_profile_performance_fixture_queries_are_equal_and_indexes_stay_graph_scoped():
+    fixture_path = (
+        Path(__file__).parent
+        / "fixtures"
+        / "profile-performance"
+        / "benchmark.json"
+    )
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    labels = fixture["graph_labels"]
+    queries = fixture["mcp_queries"]
+    first = nx.Graph()
+    for number in range(2500):
+        first.add_node(
+            f"first-{number:04d}",
+            label=f"{labels[number % len(labels)]} component {number:04d}",
+            source_file=f"fixture/{number % 6}.py",
+        )
+    first_index = _build_search_index(first)
+    for query in queries:
+        terms = _tokenize(query)
+        assert _score_nodes(first, terms, first_index) == _score_nodes(first, terms)
+
+    second = nx.Graph()
+    for number in range(20):
+        second.add_node(
+            f"second-{number:02d}",
+            label=f"isolated profile label {number:02d}",
+            source_file=f"other/{number}.md",
+        )
+    second_index = _build_search_index(second)
+    assert second_index is not first_index
+    assert set(first_index["nodes"]).isdisjoint(second_index["nodes"])
+    for query in queries:
+        terms = _tokenize(query)
+        indexed = _score_nodes(second, terms, second_index)
+        assert indexed == _score_nodes(second, terms)
+        assert all(node_id in second for _score, node_id in indexed)
 
 
 # --- _find_node: ranked ---
