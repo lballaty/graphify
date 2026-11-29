@@ -1,8 +1,8 @@
 # File: plans/plan-2026-11-29-pinned-url-transport.yaml
-# Description: Controller-review plan for pinning checked network addresses in URL and media downloads.
+# Description: Revised controller-reviewed plan for pinning checked network addresses in URL and media downloads.
 # Author: Libor Ballaty <liborballaty@gmail.com>, with Codex (graphify-lead-92369b)
 # Created: 2026-11-29
-# Status: Draft for global fleet controller review; implementation has not started.
+# Status: Revised per controller VERIFY -25 review on 2026-11-29; ready to implement.
 
 plan:
   title: >
@@ -12,20 +12,34 @@ plan:
   goal_validation:
     - "safe_fetch connects only to a public address captured during validation, including after each redirect; a changed DNS answer cannot redirect the socket to a private address."
     - "HTTPS validates the original hostname for certificate verification and sends the original Host authority while connecting to the validated address."
-    - "yt-dlp requests, including extractor follow-up requests, redirects, manifests, and media fragments, receive equivalent address checks and pinning through a compatible handler integration."
+    - "Supported yt-dlp release for the first implementation is exactly 2026.11.23; declare that tested version in the video extra and fail clearly for any other installed release until it passes the real-downloader compatibility suite."
+    - "Use the tagged 2026.11.23 YoutubeDL.build_request_director integration point to supply only Graphify's policy-enforcing handler; the tagged YoutubeDL.urlopen routes requests through that director. Keep evidence links to the exact upstream tag."
     - "Existing safe_fetch and download_audio return contracts, cache paths, media naming, and Graphify graph/report/index output schemas remain unchanged."
-    - "Explicit and environment-configured proxy behavior is preserved or its incompatibility is returned to the controller for a decision; the implementation does not silently bypass proxies or fall back to unpinned requests."
-    - "Regression tests use mocked DNS and local test servers only; no live media download or target repository is needed."
+    - "Proxy behavior is explicit and tested: direct requests use the pinned handler; explicit or environment-configured proxy requests fail before network I/O unless an approved pinned-proxy mode proves the proxy route and destination policy; no-proxy bypass entries use the direct pinned handler only when that matches yt-dlp precedence. Never silently bypass a proxy or retry unpinned."
+    - "Focused networking tests use fake DNS, local HTTP/TLS/proxy fixtures, and an outbound-network guard; no public hostname is resolved and no live media download is used."
 
   review_gates:
-    - "Controller reviews the yt-dlp handler integration and supported version range before implementation."
-    - "Controller reviews the proxy behavior decision before implementation if the current transport cannot preserve it safely."
-    - "Do not start implementation until the controller accepts the plan."
+    - "Controller's 2026-11-29 11:15 UTC review is incorporated. Implement the named release/integration, proxy outcomes, offline tests, and output evidence below; seek another controller review only if supported versions, proxy behavior, or scope changes."
+    - "Any proxy behavior that cannot satisfy the matrix must fail closed and be reported for controller decision before expanding support."
 
   upstream_api_evidence:
-    - "yt-dlp currently defines RequestDirector and RequestHandler abstractions; the handler interface exposes proxy, cookie, timeout, source-address, and certificate-verification settings: https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/networking/common.py"
-    - "YoutubeDL constructs its request director from registered handlers: https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/YoutubeDL.py"
-    - "The implementation must verify the supported installed versions and avoid relying on private registration details without a compatibility test."
+    - "The supported release is yt-dlp 2026.11.23, published 2026-11-23: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23"
+    - "In that exact tag, YoutubeDL.build_request_director creates a RequestDirector and adds the supplied handler classes; YoutubeDL._request_director calls this method: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/yt_dlp/YoutubeDL.py#L3998-L4033"
+    - "In that exact tag, YoutubeDL.urlopen sends requests through self._request_director.send(req): https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/yt_dlp/YoutubeDL.py#L3939-L3959"
+    - "The RequestHandler contract and RequestDirector.add_handler/send behavior are defined in the same tag: https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/yt_dlp/networking/common.py#L1463-L1601"
+    - "The tagged source identifies an integration point; focused tests must still prove the real Graphify downloader uses the handler for every supported request flow."
+
+  supported_transport_matrix:
+    - mode: "No proxy configured"
+      expected: "Supported; all yt-dlp extractor and media requests use the address-pinned handler."
+    - mode: "Explicit proxy configured in Graphify/yt-dlp options"
+      expected: "Fail before network I/O unless a separately reviewed pinned-proxy transport proves the proxy route and destination policy. No direct retry."
+    - mode: "HTTP_PROXY/HTTPS_PROXY/ALL_PROXY environment configuration"
+      expected: "Apply yt-dlp's verified precedence, then the same explicit-proxy outcome; unsupported routing fails before network I/O. No direct retry."
+    - mode: "NO_PROXY/no_proxy bypass-listed destination"
+      expected: "Follow yt-dlp's verified bypass precedence and use the direct pinned handler only for the bypassed destination; otherwise apply the configured-proxy outcome."
+    - mode: "External downloader, alternate handler backend, unsupported scheme, or yt-dlp version other than 2026.11.23"
+      expected: "Reject clearly before network I/O; never fall back to an unpinned handler."
 
   steps:
     - id: setup-isolated-worktree
@@ -40,14 +54,16 @@ plan:
       fatal_on_failure: true
 
     - id: inspect-network-contracts
-      description: Confirm Graphify's current URL, redirect, proxy, and yt-dlp integration contracts and record the supported yt-dlp versions.
+      description: Confirm Graphify's URL, redirect, and proxy contracts against the named yt-dlp release.
       command: >
         IMPLEMENT: Read graphify/security.py, graphify/transcribe.py, tests/test_security.py,
-        tests/test_transcribe.py, and pyproject.toml. Inspect the installed and supported
-        yt-dlp versions' RequestDirector and RequestHandler construction. Record proxy
-        precedence, TLS hostname verification, redirect handling, manifest/fragment
-        request coverage, and the stable injection point. Do not change code in this step.
-      validation: .venv-network/bin/python -m pip show yt-dlp
+        tests/test_transcribe.py, and pyproject.toml. Install exactly yt-dlp==2026.11.23.
+        Inspect the tagged YoutubeDL.build_request_director and urlopen implementations.
+        Record direct/explicit/environment proxy precedence including NO_PROXY, TLS
+        hostname verification, redirect handling, manifest/fragment requests, external
+        downloader behavior, and the stable subclass integration point. Do not change
+        code in this step.
+      validation: .venv-network/bin/python -c "import yt_dlp; assert yt_dlp.version.__version__ == '2026.11.23'"
       depends_on: [setup-isolated-worktree]
       fatal_on_failure: true
 
@@ -69,27 +85,36 @@ plan:
     - id: pin-ytdlp-requests
       description: Route yt-dlp's complete request flow through the validated, address-pinned transport.
       command: >
-        IMPLEMENT: In graphify/transcribe.py integrate a custom yt-dlp RequestHandler or
-        supported YoutubeDL subclass using the stable extension point confirmed in
-        inspect-network-contracts. Cover extractor follow-up requests, redirects, manifests,
-        and media fragments. Preserve cookies, headers, timeouts, proxy configuration,
-        output template, file-size limits, and cache behavior. If the supported yt-dlp
-        range has no stable injection path, do not silently retain the unpinned path; stop
-        and present the compatibility options to the controller.
+        IMPLEMENT: In graphify/transcribe.py add a Graphify YoutubeDL subclass overriding
+        build_request_director for exactly yt-dlp 2026.11.23 and install only the
+        address-pinning handler. Declare the supported release in pyproject.toml's video
+        extra and reject any other runtime version, unsupported external downloader,
+        handler mode, or scheme before network I/O. Cover extractor follow-up requests,
+        redirects, manifests, and fragments. Preserve cookies, headers, timeouts, current
+        output template, file-size cap, and cache behavior. Enforce the proxy matrix above;
+        never retry direct or unpinned after a proxy/handler error.
       validation: .venv-network/bin/python -m pytest tests/test_transcribe.py -q
       depends_on: [pin-safe-fetch-addresses]
       fatal_on_failure: true
 
     - id: add-network-regressions
-      description: Prove DNS-rebinding, redirect, proxy, TLS-hostname, and media-handler behavior with local tests.
+      description: Prove DNS-rebinding, redirects, proxy outcomes, TLS identity, offline execution, and media-handler coverage.
       command: >
         IMPLEMENT: Add tests in tests/test_security.py and tests/test_transcribe.py for
         multiple DNS answers, DNS answer changes between validation and connect, redirects
         to private/metadata addresses, public redirects, IPv4/IPv6, original-host TLS
-        verification, configured proxies, and yt-dlp follow-up/fragment requests. Use
-        mocked resolution and local fixtures; do not fetch live media or contact external
-        hosts. Assert existing bytes, output filenames, caching, and output schemas remain
-        compatible.
+        verification, and every row of supported_transport_matrix. Exercise the actual
+        Graphify YoutubeDL subclass and real yt-dlp RequestDirector/handler flow for
+        initial extraction, follow-up API requests, redirects, manifests, and fragments;
+        do not use only the current fake downloader that writes a file. Replace public
+        hostname resolution in existing positive URL tests with fake DNS and local test
+        servers. Install an outbound-network guard for this focused suite and assert the
+        connected destination at each hop, blocked redirects before connection, TLS
+        identity success and failure, and absence of an unpinned/direct retry. Compare
+        stable output evidence using tests/fixtures/extraction.json with
+        tests/test_export.py, tests/test_report.py, tests/test_index.py, and
+        tests/test_pipeline.py; retain existing media filename, byte-limit, and cache
+        assertions. No live media download or target repository is used.
       validation: .venv-network/bin/python -m pytest tests/test_security.py tests/test_transcribe.py -q
       depends_on: [pin-safe-fetch-addresses, pin-ytdlp-requests]
       fatal_on_failure: true
