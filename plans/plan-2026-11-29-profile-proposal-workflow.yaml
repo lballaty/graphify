@@ -1,6 +1,6 @@
 plan_id: graphify-profile-proposal-workflow-2026-11-29
 title: Make multi-profile discovery reviewable and reusable from any target root
-status: proposed-for-verifier-review
+status: revised-after-verifier-34; requires-controller-go-for-cli-interface-change
 created: 2026-11-29
 owner: graphify-lead-92369b
 source: TODO.md; global-fleet-controller assignment gfc-2026-11-29-graphify-profiles-plan
@@ -32,9 +32,9 @@ current_state_audit:
     - "apply_profile_renames supports safe profile-name changes only; no generic input currently carries reviewed include/exclude changes, added/removed profiles, or split/merged views back into Graphify."
   persistence_and_existing_state:
     - "inspect_graphify_state reports .graphifyprofiles.json and graphify-out/index.json paths and names. If a saved profile file exists, discovery returns those saved profiles as proposal_source=saved."
-    - "discover-profiles is read-only unless --write is supplied. --write saves only {profiles: ...} into the target root's .graphifyprofiles.json."
-    - "First-time build-profiles saves the heuristic proposal and immediately rebuilds each proposed code profile. If a saved profile file exists, it reuses it and rejects --rename."
-    - "When a saved profile file exists, build-profiles currently sends every saved profile name through the code-only _rebuild_code helper, regardless of kind. The grouped run/update command does route kinds separately; characterize and resolve this mismatch without sending docs/planning profiles through an unintended code-only rebuild."
+    - "discover-profiles is read-only unless --write is supplied. --write currently saves {profiles: ...} into the target root's .graphifyprofiles.json."
+    - "First-time build-profiles currently saves the heuristic proposal and immediately rebuilds each proposed profile. If a saved profile file exists, it reuses it and rejects --rename."
+    - "When a saved profile file exists, build-profiles currently sends every saved profile name through the code-only _rebuild_code helper, regardless of kind. The grouped run/update command routes kinds separately; this mismatch must be fixed so docs/mixed/planning profiles never go through the code-only rebuild."
     - "The README says existing profile/index state should be reused, while the code path for index-only state must be characterized explicitly before changing build behavior; do not delete existing output directories as part of rediscovery."
   grouped_and_multimodal_runs:
     - "graphify/__main__.py routes run/update code, docs, and all through saved profile metadata. Code profiles use graphify.watch._rebuild_code; docs/mixed/planning profiles use graphify.multimodal prepare/finalize helpers."
@@ -47,48 +47,78 @@ current_state_audit:
     - "The saved config schema is {profiles: {NAME: {kind, purpose, includes, excludes}}}; names are validated and kinds are code, docs, mixed, or planning."
     - "Graph output paths remain under the target root's graphify-out/; graph.json, GRAPH_REPORT.md, graph.html, optional graph.graphml, and index.json version 1 retain their existing layouts and schemas."
 
-chosen_reviewed_proposal_interface:
-  command: "graphify discover-profiles TARGET_ROOT --proposal-file REVIEWED_PROFILE_CONFIG [--write]"
+chosen_proposal_interfaces:
+  reviewed_input:
+    command: "graphify discover-profiles TARGET_ROOT --proposal-file REVIEWED_PROFILE_CONFIG [--write]"
   input_format: >
     REVIEWED_PROFILE_CONFIG uses the existing .graphifyprofiles.json shape,
     {"profiles": {NAME: {"kind": ..., "purpose": ..., "includes": [...],
     "excludes": [...]}}}. Profile names and definitions are validated with the
     existing profile rules before output or persistence.
-  behavior:
-    - "Without --proposal-file, discovery remains the current deterministic heuristic inspection."
-    - "With --proposal-file and without --write, Graphify validates the reviewed definitions and emits one JSON proposal object; it does not write the target repo or build outputs."
-    - "With --proposal-file and --write, Graphify persists the validated definitions to TARGET_ROOT/.graphifyprofiles.json and does not build outputs. This explicit command is the persistence boundary."
-    - "The assistant must obtain user agreement on names, purposes, includes, excludes, and profile boundaries before invoking --write or any build command."
-    - "An existing .graphifyprofiles.json remains authoritative by default. Replacing it requires an explicit reviewed proposal plus --write; existing graph output files are never deleted implicitly."
-    - "After persistence, the existing build-profiles command handles code profiles and run/update handles saved profile kinds through the existing shared pipelines."
+  rediscovery:
+    command: "graphify discover-profiles TARGET_ROOT --rediscover [--rename OLD=NEW]"
+    behavior:
+      - "--rediscover bypasses saved profiles as the proposal source and regenerates deterministic candidates from the target root, even when .graphifyprofiles.json or graphify-out/index.json exists."
+      - "--rename is valid with --rediscover and applies to fresh candidates even when saved config exists; --rename without --rediscover continues to reject renaming saved profiles."
+      - "Rediscovery is read-only unless --write is also passed; it never deletes or edits prior config, graph files, or index entries by itself."
+      - "With --rediscover --write, persist the heuristic candidates to .graphifyprofiles.json only; preserve existing graph outputs and index entries until a separate build command."
+      - "On a root with no saved config, ordinary discover-profiles remains equivalent to heuristic discovery; --rediscover is accepted as an explicit intent marker and has the same output."
+  command_behavior:
+    - "Fresh root: discover-profiles prints one heuristic JSON proposal and writes nothing. Adding --rename adjusts that proposal but still writes nothing."
+    - "Fresh root: discover-profiles --write, optionally with legacy --rename, persists the selected heuristic definitions to .graphifyprofiles.json only. The explicit --write command confirms the selected definitions; it never builds graph outputs."
+    - "Fresh root: discover-profiles --proposal-file FILE previews validated reviewed definitions. Adding --write persists only those definitions to .graphifyprofiles.json."
+    - "Fresh root: build-profiles prints one proposal JSON object on stdout and next-step instructions on stderr, exits with status 2 to signal confirmation is required, and writes neither config nor graph outputs. The user first runs discover-profiles with --write; a separate later build-profiles command builds saved code profiles. Legacy build-profiles --rename previews the renamed proposal only and prints the equivalent discover-profiles --write command."
+    - "Existing saved config: ordinary discover-profiles returns saved definitions. Use --rediscover for fresh heuristic candidates; --write is required to replace saved config. A proposal-file plus --write is an explicit reviewed replacement."
+    - "Index-only root: discover-profiles reports existing indexed graphs and returns heuristic candidates read-only. --write saves config only. build-profiles without saved config previews and exits without touching old outputs; after confirmed persistence, a separate build refreshes selected code profiles."
+    - "The assistant must obtain user agreement on names, purposes, includes, excludes, and profile boundaries before invoking --write or any build command. Omitting --write is the cancel/inspect path and leaves filesystem bytes unchanged."
+    - "Existing graph output files are never deleted implicitly."
+  profile_routing:
+    build_profiles: "Build only kind=code profiles. If docs, mixed, or planning profiles are present, skip them by name and print the correct graphify run docs TARGET_ROOT or graphify run all TARGET_ROOT next command. A docs-only saved config is a successful no-op with that guidance."
+    run_code: "Refresh kind=code profiles. If there is no saved config at all, retain the existing default single-graph fallback. If a saved config exists but has no code profiles, do not fall back; report a no-op."
+    run_docs: "Prepare docs, mixed, and planning profiles through the multimodal pipeline; finalize when semantic result files are available. If none match, report a no-op without affecting code outputs."
+    run_all: "Run code and docs groups independently. A missing group is a no-op and does not prevent the other group from running. Retain the default single-graph fallback only when there is no saved profile config. Return failure when an actual selected group fails."
+  validation:
+    - "The reviewed profile file must contain a profiles object with at least one valid profile for persistence/build; an absent or empty profiles map is rejected before any write."
+    - "Each profile name must pass existing safe-name validation. Each definition must be an object; includes/excludes must be string lists; purpose must be a string when supplied. An optional kind must be one of the supported kinds; omitted kind continues to use existing inference for compatibility with older configs."
+    - "Parse and validate the whole proposal before writing. Persist through a sibling temporary file and atomic replacement so validation or write failures leave existing config bytes intact."
+    - "Malformed input exits nonzero with actionable diagnostics on stderr; it never writes the config, graph files, or index."
   rationale: >
     The proposal is already JSON on stdout and the persisted profile config is
     already JSON. Accepting the existing config shape avoids a new DSL, keeps
     the CLI usable from any target root, lets assistants edit names and path
     boundaries before persistence, and leaves graph generation as a separate
-    explicit action. It also preserves the current stdout framing contract.
+    explicit action. A separate --rediscover flag provides fresh heuristic
+    candidates without deleting established config or graph data. Explicit
+    --write persists definitions only; a later build command produces outputs.
+    This preserves the current stdout framing contract while closing the
+    first-run, existing-state, and rediscovery gaps identified by verifier -34.
 
 workflow_contract:
   - "Inspect the target root without writing files and report existing profile/index state."
   - "Analyze broad and nested repository structure; propose separate, merged, or excluded path groups with a purpose for each profile. Heuristics are candidates, not authority to overwrite user choices."
   - "Review and revise the proposal with the user, including profile names, kinds, purpose, includes, and excludes."
-  - "Persist only the reviewed proposal through --proposal-file plus --write after user agreement."
-  - "Build only after confirmation; retain existing saved profiles and outputs unless the user explicitly supplies a replacement proposal or requests rediscovery."
+  - "Persist only after user agreement; use --proposal-file plus --write for edited definitions or --write for an explicitly accepted heuristic proposal."
+  - "Treat no --write as inspect/cancel. Persistence changes only .graphifyprofiles.json; a later, separate build/run command is required for graph outputs."
+  - "Use --rediscover to generate fresh candidates while preserving saved config, graph files, and index entries until explicit persistence/build actions."
   - "Use index.json to make outputs discoverable to later agents; keep graph/index schemas and the shared code/multimodal pipelines unchanged."
   - "No target-repo wrapper or project-specific integration is required for inspect, review, persistence, build, or refresh."
 
 synthetic_test_contract:
   fixtures: "Create all target repositories under pytest temporary directories with tiny source/docs files; no external corpora, model credentials, network access, or provider calls."
   required_cases:
-    - "An arbitrary target root can be inspected from a different current working directory; discovery changes no target files unless --write is explicitly passed."
+    - "An arbitrary fresh target root can be inspected from a different current working directory; inspect/cancel leaves a before/after filesystem snapshot identical."
     - "A nested monorepo fixture with a dominant source subtree and distinct backend, UI, edge/function, schema, and test areas exposes useful nested candidates for assistant review without hard-coded project names."
+    - "On a fresh root, discover-profiles inspect and inspect with --rename are read-only; --write persists only config. A separate subsequent build is the first command that generates graph outputs."
+    - "On an index-only root, inspect reports existing graphs; --rediscover regenerates candidates without modifying config, index, or graph files; persistence changes config only."
+    - "A saved-config root defaults to saved profiles. --rediscover returns fresh candidates without deleting prior state; cancel leaves old config, index entries, and graph files byte-identical, including when --rename is supplied."
     - "An edited proposal can rename profiles and change includes/excludes to split, merge, or exclude areas; resulting definitions match the reviewed document exactly."
     - "--proposal-file without --write is read-only; --proposal-file with --write writes only the target root's .graphifyprofiles.json and never writes outside the target root."
-    - "Malformed JSON, invalid profile names, invalid kinds, and invalid include/exclude types fail before changing an existing profile config or graph/index outputs."
-    - "An existing saved profile config remains the default source; an explicit reviewed replacement requires --write and updates only the selected config, not unrelated graph outputs."
-    - "Index-only existing state is reported and preserved during inspection; no previous graph or index entry is removed without an explicit confirmed action."
-    - "build-profiles does not overwrite docs, mixed, or planning outputs through the code-only helper; grouped run/update continues to route those kinds through the multimodal pipeline."
-    - "The CLI keeps stdout to exactly one parseable JSON object and sends human diagnostics to stderr for heuristic and reviewed proposals."
+    - "Malformed JSON, missing or misspelled profiles key, empty profiles, invalid names/kinds/types, and invalid definitions fail nonzero with stderr diagnostics before any write; existing config, index, and graph files remain byte-identical. Older configs with omitted kind still infer kind as before."
+    - "Fresh-root build-profiles and build-profiles --rename do not save or build; they show the proposal and exact separate persistence/build commands."
+    - "Existing saved configs are reused by default. Reviewed replacement requires --proposal-file plus --write. Rediscovery never deletes prior config or outputs."
+    - "build-profiles handles code profiles only, reports named non-code profiles and next command, and performs a successful no-op for docs-only configs."
+    - "Real CLI tests cover code-only, docs-only, and combined profile configs for build-profiles and run/update code/docs/all, with and without semantic result files. Assert selected helpers, output artifacts, index entries, no early-return of available groups, and exit status."
+    - "The CLI keeps successful stdout to exactly one parseable JSON object and sends human diagnostics to stderr for heuristic and reviewed proposals."
     - "After confirmed persistence, code builds and docs/multimodal runs use the current shared pipelines and register outputs with the existing graph/index schemas."
     - "README and both assistant skill surfaces explain the same inspect-review-confirm-persist-build workflow and never imply that heuristic discovery alone is user confirmation."
 
@@ -121,4 +151,4 @@ implementation_steps_after_verifier:
 review_gate:
   - "Controller agreed to steps 1-3 under gfc-2026-11-29-graphify-profiles-plan. Submit this committed specification to verifier -34."
   - "Do not begin implementation_steps_after_verifier until verifier acceptance and explicit controller GO."
-  - "If verifier requests changes to user-confirmation semantics, existing-state behavior, proposal input format, or output compatibility, revise this specification and resubmit before implementation."
+  - "Verifier -34 required the new --rediscover command and first-run command behavior to change. Because these alter the user-facing CLI contract, submit this revision to the controller for GO before implementation."
