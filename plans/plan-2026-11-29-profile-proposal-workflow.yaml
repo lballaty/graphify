@@ -186,3 +186,15 @@ verifier_34b_follow_up:
     restored_test_envs: "Recreated external per-version environments using the CI extras plus office and video: .[mcp,pdf,watch,office,video] and pytest. Python 3.10 used cryptography 44.0.3 because its available x86_64 interpreter has no compatible wheel for the current cryptography release on this arm64 host."
     initial_global_env_attempt: "The incomplete global environments lacked pytest on Python 3.10 and python-docx/pypdf on Python 3.14; those attempts are superseded by the passing isolated-environment runs above."
   rollout: "Pipx reinstall and shared-skill rollout remain deferred until verifier -34c accepts this follow-up."
+
+verifier_34c_follow_up:
+  finding: "Nested directory names containing spaces or punctuation could produce profile keys rejected by the existing profile-name validator; names such as ui kit and ui-kit could also normalize to the same key."
+  change: "Normalize unsafe characters in generated keys, collapse repeated hyphens, strip unsafe edge punctuation, and add deterministic numeric suffixes for collisions. Keep the original relative directory path in includes."
+  regression_test: "tests/test_main.py::test_main_accept_proposal_builds_profiles_for_special_nested_directory_names exercises build-profiles --accept-proposal with backend, ui kit, ui-kit, and @scope, and asserts saved profiles, index entries, graph files, and reports."
+  verification:
+    focused_python_3_10: "36/36 discovery and CLI tests passed on Python 3.10.10."
+    focused_python_3_14: "36/36 discovery and CLI tests passed on Python 3.14.9."
+    full_python_3_10: "598/598 tests passed on Python 3.10.10."
+    full_python_3_14: "598/598 tests passed on Python 3.14.9."
+    compatibility: "One-command build generated the core and four nested graphs, registered all five in index.json, and kept literal include paths including spaces and @scope."
+  rollout: "Wait for verifier -34d acceptance before pipx reinstall, shared-skill update, and normal-shell smoke test."

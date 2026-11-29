@@ -1,6 +1,7 @@
 """Deterministic helpers for proposing graph profiles from a target repo."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from graphify.detect import CODE_EXTENSIONS, _is_noise_dir, _load_graphifyignore, collect_code_files
@@ -87,8 +88,17 @@ def _nested_code_dir_candidates(
 
 
 def _nested_profile_name(path: str, existing_names: set[str]) -> str:
-    """Make a stable profile name from a relative path without overwriting peers."""
-    base = "-".join(path.split("/")).strip("-") or "nested"
+    """Make a valid stable profile name without changing its include path."""
+    parts = [
+        re.sub(r"[^A-Za-z0-9._-]+", "-", part).strip("-._")
+        for part in path.split("/")
+    ]
+    base = re.sub(r"-{2,}", "-", "-".join(part for part in parts if part)).strip("-._")
+    if not base:
+        base = "nested"
+    elif not base[0].isalnum():
+        base = f"nested-{base}"
+    base = validate_graph_output_name(base, allow_default=False)
     name = base
     suffix = 2
     while name in existing_names:

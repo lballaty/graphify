@@ -308,6 +308,42 @@ def test_main_build_profiles_saves_and_rebuilds_new_proposal(monkeypatch, tmp_pa
     assert captured == ["core", "training", "full-first-party"]
 
 
+def test_main_accept_proposal_builds_profiles_for_special_nested_directory_names(monkeypatch, tmp_path):
+    areas = ("backend", "ui kit", "ui-kit", "@scope")
+    for area in areas:
+        area_dir = tmp_path / "packages" / "platform" / area
+        area_dir.mkdir(parents=True)
+        (area_dir / "main.py").write_text("def main():\n    return 1\n")
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["graphify", "build-profiles", str(tmp_path), "--accept-proposal", "--no-html"],
+    )
+
+    main()
+
+    config = json.loads((tmp_path / ".graphifyprofiles.json").read_text())
+    profiles = config["profiles"]
+    nested_names = {
+        "packages-platform-backend",
+        "packages-platform-ui-kit",
+        "packages-platform-ui-kit-2",
+        "packages-platform-scope",
+    }
+    assert set(profiles) == {"core", *nested_names}
+    assert profiles["packages-platform-ui-kit"]["includes"] == ["packages/platform/ui kit/**"]
+    assert profiles["packages-platform-ui-kit-2"]["includes"] == ["packages/platform/ui-kit/**"]
+    assert profiles["packages-platform-scope"]["includes"] == ["packages/platform/@scope/**"]
+
+    index = json.loads((tmp_path / "graphify-out" / "index.json").read_text())
+    assert set(index["graphs"]) == {"core", *nested_names}
+    for profile_name in {"core", *nested_names}:
+        profile_output = tmp_path / "graphify-out" / profile_name
+        assert (profile_output / "graph.json").is_file()
+        assert (profile_output / "GRAPH_REPORT.md").is_file()
+
+
 def test_main_build_profiles_applies_profile_renames_before_saving(monkeypatch, tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "training").mkdir()
