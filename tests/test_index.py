@@ -93,6 +93,8 @@ def test_register_graph_output_writes_usage_readme(tmp_path):
     output_dir.mkdir(parents=True)
     (output_dir / "GRAPH_REPORT.md").write_text("report")
     (output_dir / "graph.json").write_text("{}")
+    (output_dir / "graph.html").write_text("<html></html>")
+    (output_dir / "graph.graphml").write_text("<graphml/>")
 
     register_graph_output(
         "core",
@@ -107,6 +109,9 @@ def test_register_graph_output_writes_usage_readme(tmp_path):
     assert "What to read first" in readme
     assert "graphify rebuild-code . --profile PROFILE_NAME" in readme
     assert "graphify run code ." in readme
+    assert "Open a profile's `graph.html` in a web browser" in readme
+    assert "Interactive viewer: `graphify-out/core/graph.html`" in readme
+    assert "GraphML (optional): `graphify-out/core/graph.graphml`" in readme
     assert "`core` [code]: Runtime architecture" in readme
 
 

@@ -102,7 +102,7 @@
   - add a first-class orchestration path for semantic chunk dispatch, result collection, retries, timeout handling, and finalize
   - preserve original graphify extraction logic and assistant-driven semantic model rather than inventing a separate provider client by default
   - now that prompt/result directories are standardized, teach the assistant skills to use them for end-to-end grouped docs/all refreshes without ad hoc temp paths
-- Reconcile the remaining viewer workflow details
+- [x] Reconcile the remaining viewer workflow details
   - keep `graph.graphml` optional
   - verify current target-repo usage docs explain how to open and use `graph.html`
 - Improve cross-profile assistant guidance

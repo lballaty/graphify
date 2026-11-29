@@ -64,6 +64,11 @@ def write_graph_usage_doc(
         "3. Read that profile's `GRAPH_REPORT.md` for god nodes, communities, and surprising connections.",
         "4. Use that profile's `graph.json` for deeper graph queries or assistant tooling.",
         "",
+        "## Explore a graph",
+        "",
+        "Open a profile's `graph.html` in a web browser to search nodes, inspect a node by clicking it, and filter communities. The interactive viewer loads its visualization library from a CDN, so those controls need an internet connection.",
+        "If an index entry includes `graphml_path`, GraphML was also exported; it is optional and can be opened in tools such as Gephi or yEd.",
+        "",
         "## Refreshing outputs",
         "",
         "- Default single-graph code refresh:",
@@ -102,6 +107,10 @@ def write_graph_usage_doc(
             lines.append(f"- `{name}` [{kind}]: {purpose}")
             lines.append(f"  Report: `{entry.get('report_path')}`")
             lines.append(f"  Graph: `{entry.get('graph_path')}`")
+            if entry.get("html_path"):
+                lines.append(f"  Interactive viewer: `{entry['html_path']}`")
+            if entry.get("graphml_path"):
+                lines.append(f"  GraphML (optional): `{entry['graphml_path']}`")
     else:
         lines.append("- No graphs are indexed yet.")
     lines.append("")
