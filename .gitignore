@@ -1,5 +1,5 @@
 venv/
-.venv/
+.venv*/
 env/
 __pycache__/
 *.pyc
@@ -15,6 +15,7 @@ build/
 .graphify/
 graphify-out/
 .graphify_*.json
+*.graphifyprofiles.draft.json
 .graphify_python
 .claude/
 skills/

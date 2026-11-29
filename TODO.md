@@ -112,10 +112,10 @@
   - target repos should receive a generated `graphify-out/README.md`
   - it should explain how to use `index.json`, `GRAPH_REPORT.md`, and `graph.json`
   - it should also explain how to refresh outputs with `rebuild-code`, `build-profiles`, `prepare-profile`, and `finalize-profile`
-- Keep local worktree cleanup separate from committed feature work
+- [x] Keep local worktree cleanup separate from committed feature work (2026-11-29)
   - local runtime directories like `.venv312/` should not be committed
   - local scratch artifacts like `xllmarioncomply.graphifyprofiles.draft.json` should not be committed
-  - consider adding ignore coverage for these kinds of local-only artifacts if they are likely to recur
+  - `.venv/` was present and already ignored; `.venv312/` and the named profile draft were absent. Expanded ignore coverage to `.venv*/` and `*.graphifyprofiles.draft.json` to keep versioned venvs and reviewed-profile scratch files out of commits.
 - Revert repo-specific integration assumptions that are not part of the core graphify design
 
 - Performance follow-up: reuse one root detection pass across grouped profile runs and cache immutable MCP token/search indexes.
