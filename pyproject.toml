@@ -47,8 +47,17 @@ pdf = ["pypdf", "html2text"]
 watch = ["watchdog"]
 leiden = ["graspologic"]
 office = ["python-docx", "openpyxl"]
-video = ["faster-whisper", "yt-dlp"]
-all = ["mcp", "neo4j", "pypdf", "html2text", "watchdog", "graspologic", "python-docx", "openpyxl", "faster-whisper", "yt-dlp"]
+video = [
+    "faster-whisper",
+    "yt-dlp==2026.10.21; python_version < '3.11'",
+    "yt-dlp==2026.11.23; python_version >= '3.11'",
+]
+all = [
+    "mcp", "neo4j", "pypdf", "html2text", "watchdog", "graspologic",
+    "python-docx", "openpyxl", "faster-whisper",
+    "yt-dlp==2026.10.21; python_version < '3.11'",
+    "yt-dlp==2026.11.23; python_version >= '3.11'",
+]
 
 [project.scripts]
 graphify = "graphify.__main__:main"
