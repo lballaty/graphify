@@ -109,6 +109,7 @@ def test_register_graph_output_writes_usage_readme(tmp_path):
     assert "What to read first" in readme
     assert "graphify rebuild-code . --profile PROFILE_NAME" in readme
     assert "graphify run code ." in readme
+    assert "graphify update code .`, `graphify update docs .`, or `graphify update all ." in readme
     assert "Open a profile's `graph.html` in a web browser" in readme
     assert "Interactive viewer: `graphify-out/core/graph.html`" in readme
     assert "GraphML (optional): `graphify-out/core/graph.graphml`" in readme

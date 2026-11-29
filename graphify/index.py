@@ -90,6 +90,8 @@ def write_graph_usage_doc(
         "  `graphify run docs .`",
         "- High-level refresh across all saved profile groups:",
         "  `graphify run all .`",
+        "- `update` is an alias for the grouped `run` commands:",
+        "  `graphify update code .`, `graphify update docs .`, or `graphify update all .`",
         "- Prepare a multimodal profile run:",
         "  `graphify prepare-profile . --profile PROFILE_NAME --deep-mode`",
         "- Finalize a multimodal profile run from semantic JSON or a directory of batch results:",

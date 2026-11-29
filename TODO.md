@@ -108,7 +108,7 @@
 - [x] Improve cross-profile assistant guidance
   - help assistants combine docs profiles with code profiles when tracing use cases from documentation into implementation
   - consider adding related-profile hints in `index.json` or saved profile metadata
-- Keep repo-local usage instructions current
+- [x] Keep repo-local usage instructions current
   - target repos should receive a generated `graphify-out/README.md`
   - it should explain how to use `index.json`, `GRAPH_REPORT.md`, and `graph.json`
   - it should also explain how to refresh outputs with `rebuild-code`, `build-profiles`, `prepare-profile`, and `finalize-profile`
