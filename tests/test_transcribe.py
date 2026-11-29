@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import os
+import http.server
+import socket
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+import urllib.request
 
 import pytest
 
@@ -28,10 +32,8 @@ def test_video_extensions_set():
     assert ".py" not in VIDEO_EXTENSIONS
 
 def test_download_audio_sets_timeout_and_size_cap(tmp_path, monkeypatch):
-    from graphify import security
+    from types import SimpleNamespace
 
-    public_info = (2, 1, 6, "", ("93.184.216.34", 0))
-    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args: [public_info])
     captured = {}
 
     class FakeYoutubeDL:
@@ -52,7 +54,14 @@ def test_download_audio_sets_timeout_and_size_cap(tmp_path, monkeypatch):
             Path(template).write_bytes(b"audio")
             return {"ext": "m4a"}
 
-    monkeypatch.setattr("graphify.transcribe._get_yt_dlp", lambda: type("YtDlp", (), {"YoutubeDL": FakeYoutubeDL}))
+    from graphify.transcribe import _expected_yt_dlp_version
+
+    fake_module = SimpleNamespace(
+        YoutubeDL=FakeYoutubeDL,
+        version=SimpleNamespace(__version__=_expected_yt_dlp_version()),
+    )
+    monkeypatch.setattr("graphify.transcribe._get_yt_dlp", lambda: fake_module)
+    monkeypatch.setattr("graphify.transcribe._build_pinned_youtube_dl", lambda _module: FakeYoutubeDL)
     result = download_audio("www.youtube.com/watch?v=abc", tmp_path)
     assert result.exists()
     assert captured["socket_timeout"] == 30
@@ -73,6 +82,192 @@ def test_download_size_limit_must_be_positive(monkeypatch):
     monkeypatch.setenv("GRAPHIFY_MAX_VIDEO_BYTES", "0")
     with pytest.raises(ValueError, match="positive integer"):
         _max_video_bytes()
+
+
+def test_real_ytdlp_director_routes_extraction_followups_redirects_and_media_requests(monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from graphify import security
+    from yt_dlp.extractor.common import InfoExtractor
+
+    seen = []
+    routes = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Host"), self.headers.get("Cookie")))
+            status, headers, body = routes.get(self.path, (404, {}, b"missing"))
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_port
+    lookups = []
+    connections = []
+    original_connect = socket.socket.connect
+
+    def fake_getaddrinfo(host, target_port, *_args):
+        lookups.append((host, target_port))
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", target_port))]
+
+    def guarded_connect(sock, address):
+        connections.append(address)
+        assert address[0] in {"127.0.0.1", "::1"}, f"outbound test connection blocked: {address!r}"
+        return original_connect(sock, address)
+
+    monkeypatch.setattr(security.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(security, "_is_public_address", lambda address: address == "127.0.0.1")
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies",
+        lambda: {
+            "http": "http://proxy.invalid:8080",
+            "https": "http://proxy.invalid:8080",
+            "no": "public.test,api.test,cdn.test,fragment.test",
+        },
+    )
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+
+    routes.update({
+        "/extract": (
+            302,
+            {"Location": f"http://public.test:{port}/page", "Set-Cookie": "session=ok; Path=/"},
+            b"",
+        ),
+        "/page": (200, {"Content-Type": "text/plain"}, b"fixture page"),
+        "/followup": (200, {"Content-Type": "application/json"}, b'{"ok": true}'),
+        "/manifest.m3u8": (200, {"Content-Type": "application/vnd.apple.mpegurl"}, b"#EXTM3U\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n"),
+        "/segment.ts": (200, {"Content-Type": "video/mp2t"}, b"local segment"),
+    })
+
+    class LocalFixtureIE(InfoExtractor):
+        _VALID_URL = rf"http://public\.test:{port}/extract"
+
+        def _real_extract(self, url):
+            page = self._download_webpage(url, "fixture")
+            followup = self._download_webpage(f"http://api.test:{port}/followup", "fixture")
+            return {
+                "id": "fixture",
+                "title": page,
+                "description": followup,
+                "formats": [{
+                    "format_id": "fixture",
+                    "url": f"http://cdn.test:{port}/media",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "aac",
+                }],
+            }
+
+    try:
+        downloader_class = __import__("graphify.transcribe", fromlist=["_build_pinned_youtube_dl"])._build_pinned_youtube_dl(yt_dlp)
+        with downloader_class({"quiet": True, "no_warnings": True}) as ydl:
+            assert set(ydl._request_director.handlers) == {"GraphifyPinned"}
+            ydl.add_info_extractor(LocalFixtureIE(ydl))
+            info = ydl.extract_info(
+                f"http://public.test:{port}/extract", download=False,
+                ie_key="LocalFixture", process=False,
+            )
+            assert info["title"] == "fixture page"
+            assert info["description"] == '{"ok": true}'
+
+            manifest = ydl.urlopen(f"http://cdn.test:{port}/manifest.m3u8")
+            manifest_text = manifest.read().decode()
+            manifest.close()
+            assert "segment.ts" in manifest_text
+            fragment = ydl.urlopen(f"http://fragment.test:{port}/segment.ts")
+            assert fragment.read() == b"local segment"
+            fragment.close()
+
+        assert [(host, request_port) for host, request_port in lookups] == [
+            ("public.test", port), ("public.test", port),
+            ("api.test", port), ("cdn.test", port), ("fragment.test", port),
+        ]
+        assert [(host, request_port) for host, request_port in connections] == [
+            ("127.0.0.1", port)
+        ] * 5
+        assert [path for path, _host, _cookie in seen] == [
+            "/extract", "/page", "/followup", "/manifest.m3u8", "/segment.ts",
+        ]
+        assert seen[1] == ("/page", f"public.test:{port}", "session=ok")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_real_ytdlp_director_rejects_configured_proxy_before_dns(monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from graphify.transcribe import _build_pinned_youtube_dl
+    from yt_dlp.networking.exceptions import RequestError
+    from graphify import security
+
+    lookups = []
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args: lookups.append(args) or [])
+    monkeypatch.setattr(urllib.request, "proxy_bypass_environment", lambda _host, _proxies=None: False)
+    downloader_class = _build_pinned_youtube_dl(yt_dlp)
+    with downloader_class({"quiet": True, "proxy": "http://127.0.0.1:8888"}) as ydl:
+        with pytest.raises(RequestError, match="configured proxy"):
+            ydl.urlopen("http://public.test/resource")
+    assert lookups == []
+
+
+def test_real_ytdlp_director_rejects_environment_proxy_before_dns(monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from graphify.transcribe import _build_pinned_youtube_dl
+    from yt_dlp.networking.exceptions import RequestError
+    from graphify import security
+
+    lookups = []
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies",
+        lambda: {"http": "http://proxy.invalid:8080", "https": "http://proxy.invalid:8080"},
+    )
+    monkeypatch.setattr(urllib.request, "proxy_bypass_environment", lambda _host, _proxies=None: False)
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args: lookups.append(args) or [])
+
+    downloader_class = _build_pinned_youtube_dl(yt_dlp)
+    with downloader_class({"quiet": True}) as ydl:
+        with pytest.raises(RequestError, match="configured proxy"):
+            ydl.urlopen("http://public.test/resource")
+    assert lookups == []
+
+
+def test_real_ytdlp_director_surfaces_connect_errors_with_host_context(monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from graphify.transcribe import _build_pinned_youtube_dl
+    from yt_dlp.networking.exceptions import RequestError
+    from graphify import security
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    closed_port = probe.getsockname()[1]
+    probe.close()
+    monkeypatch.setattr(
+        security.socket,
+        "getaddrinfo",
+        lambda _host, port, *_args: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port))
+        ],
+    )
+    monkeypatch.setattr(security, "_is_public_address", lambda address: address == "127.0.0.1")
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(urllib.request, "proxy_bypass_environment", lambda _host, _proxies=None: False)
+
+    downloader_class = _build_pinned_youtube_dl(yt_dlp)
+    with downloader_class({"quiet": True}) as ydl:
+        with pytest.raises(RequestError, match="could not reach public.test.*Connection refused"):
+            ydl.urlopen(f"http://public.test:{closed_port}/resource")
 
 
 # ---------------------------------------------------------------------------
