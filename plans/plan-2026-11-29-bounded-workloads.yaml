@@ -1,0 +1,115 @@
+plan_id: graphify-bounded-workloads-2026-11-29
+title: Bound document, image, and transcription workloads
+status: proposed
+created: 2026-11-29
+owner: graphify-lead-92369b
+source: TODO.md security follow-up; global-fleet-controller assignment gfc-2026-11-29-graphify-plan-commit
+
+objective: >
+  Add configurable resource ceilings to Graphify's PDF, Office, image, and
+  transcription processing paths so unusually large or expensive inputs cannot
+  consume unbounded memory, CPU, or model/API budget. Keep graph, report, index,
+  and agent-facing output schemas unchanged. Inputs within the documented
+  limits must retain existing extraction behavior and content.
+
+non_goals:
+  - Change graph node or edge formats, report structure, index structure, profile metadata, or skill output contracts.
+  - Silently truncate extracted text or transcripts; an over-limit file is skipped as a whole with a clear per-file warning.
+  - Add a mandatory runtime dependency solely to inspect image dimensions or media duration.
+  - Change the existing URL download byte cap or the pinned-transport security work in the separate plan.
+
+observed_code_paths:
+  - "graphify/detect.py: extract_pdf_text iterates all PDF pages and appends full extracted page text."
+  - "graphify/detect.py: docx_to_markdown materializes all paragraphs and tables; xlsx_to_markdown iterates every sheet and row."
+  - "graphify/detect.py: convert_office_file writes a complete Markdown sidecar; count_words can repeat full Office/PDF extraction."
+  - "graphify/analyze.py: image inputs are categorized for semantic extraction; confirm the actual provider handoff and image decoding boundary before choosing enforcement points."
+  - "graphify/transcribe.py: download_audio already applies GRAPHIFY_MAX_VIDEO_BYTES (default 1 GiB), but local media has no byte/duration ceiling and transcribe materializes all segments before writing the transcript."
+  - "graphify/transcribe.py: transcribe_all preserves its list-of-paths return shape and warns then skips when a file raises."
+
+compatibility_contract:
+  - Existing callable return types and agent-facing JSON/Markdown schemas remain unchanged.
+  - Existing fixtures and representative in-limit inputs produce byte-identical extracted text and unchanged output schemas.
+  - Limit checks are deterministic and happen before expensive processing where technically possible.
+  - Over-limit inputs produce an actionable warning and are skipped whole; no partial sidecar or transcript is published.
+  - Invalid limit configuration fails clearly at the command boundary rather than silently disabling limits.
+  - The defaults and environment-variable names are documented only after confirming they fit the repository's existing benchmark and worked-example corpora.
+
+proposed_controls_for_review:
+  - "Common input byte ceiling checked before parsing PDFs, Office files, images, and local media; retain GRAPHIFY_MAX_VIDEO_BYTES compatibility for URL downloads."
+  - "PDF page ceiling, checked before page text extraction."
+  - "Office worksheet/row/cell ceilings, checked while streaming read-only workbook rows and before generating a sidecar."
+  - "Image decoded-pixel ceiling enforced at the actual image load/provider boundary; if Graphify delegates decoding to an external agent provider, report the limit and provide the validation signal without claiming to control remote decoding."
+  - "Transcription duration ceiling for local media and downloaded media, implemented with an already-available or optional probe; determine behavior for unknown duration and missing probe before coding."
+  - "Optional aggregate per-run budget only if the current runner exposes a reliable shared accounting point; otherwise leave it for a separate follow-up rather than adding inconsistent counters."
+
+review_gates:
+  - "Controller reviews proposed defaults, environment-variable names, over-limit skip/warning behavior, and media-duration probing before implementation."
+  - "Controller confirms that documented limits describe actual enforcement, especially for images passed to external model providers."
+  - "Do not start implementation until the controller accepts the plan."
+
+steps:
+  - id: map-real-consumers-and-baselines
+    description: Trace each supported input from discovery through extraction to final agent-facing outputs; establish compatibility fixtures.
+    command: >
+      IMPLEMENT: Inspect graphify/detect.py, graphify/analyze.py,
+      graphify/transcribe.py, their CLI/profile callers, and the relevant tests.
+      Identify the real local versus provider-side image decoding boundary,
+      repeated extraction/counting calls, optional media tooling, and all warning
+      paths. Capture current extraction text and output keys for representative
+      in-limit PDF, DOCX, XLSX, image, and transcription fixtures. No code changes.
+    validation: Existing focused tests pass and the recorded fixture outputs and schemas are stable.
+    depends_on: []
+    fatal_on_failure: true
+
+  - id: choose-resource-ceilings
+    description: Select documented defaults and configuration semantics using repository examples and measured cost behavior.
+    command: >
+      IMPLEMENT: Propose conservative ceilings for input bytes, PDF pages, Office
+      worksheets/rows/cells, image decoded pixels, and media duration. Validate
+      defaults against worked/ fixtures, existing test fixtures, and current
+      documented use cases. Keep URL download byte limits backward compatible.
+      Define whether unknown media duration is allowed, skipped, or governed by
+      a byte-only fallback. Obtain controller approval for these choices before
+      implementation.
+    validation: A reviewed limits table names each default, override, enforcement point, and unknown-duration behavior.
+    depends_on: [map-real-consumers-and-baselines]
+    fatal_on_failure: true
+
+  - id: implement-preflight-and-bounded-extraction
+    description: Enforce selected limits without changing output formats or publishing partial outputs.
+    command: >
+      IMPLEMENT: Add shared, validated configuration parsing and preflight checks
+      at the earliest reliable points in discovery/extraction. Bound PDF pages,
+      Office iteration, image decoding where locally controlled, and local plus
+      downloaded media transcription according to the approved design. Ensure
+      Office sidecars and transcripts are written atomically only after complete
+      success. Preserve existing public call signatures where possible; if a
+      signature must change, provide a backward-compatible default.
+    validation: Focused unit tests prove in-limit compatibility and immediate whole-file rejection beyond each approved limit.
+    depends_on: [choose-resource-ceilings]
+    fatal_on_failure: true
+
+  - id: add-compatibility-and-resource-regressions
+    description: Verify edge cases, error handling, and unchanged agent-visible contracts.
+    command: >
+      IMPLEMENT: Add deterministic tests for invalid configuration, exact-limit
+      and one-over-limit inputs, malformed or unknown metadata, sidecar/transcript
+      atomicity, cached media, and continue-on-next-file behavior. Assert the
+      stable graph/report/index/profile schemas and byte-identical representative
+      in-limit extraction text. Use synthetic fixtures; avoid downloading media
+      or adding generated artifacts to tracked example corpora.
+    validation: Focused tests cover every approved limit and unchanged output contracts.
+    depends_on: [implement-preflight-and-bounded-extraction]
+    fatal_on_failure: true
+
+  - id: reconcile-docs-and-full-verification
+    description: Document actual limits and verify dependency and output compatibility.
+    command: >
+      IMPLEMENT: Update SECURITY.md, README.md, TODO.md, and canonical usage docs
+      as needed to state defaults, overrides, skip/warning behavior, and any
+      provider-side image or media-probe limitations. Run focused tests, the full
+      test suite, dependency audit, and whitespace checks. Reconcile documentation
+      against measured enforcement before reporting completion.
+    validation: Full test suite passes, pip-audit is clean, git diff --check passes, and docs match tested behavior.
+    depends_on: [add-compatibility-and-resource-regressions]
+    fatal_on_failure: true
