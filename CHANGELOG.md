@@ -2,6 +2,11 @@
 
 Full release notes with details on each version: [GitHub Releases](https://github.com/safishamsi/graphify/releases)
 
+## 0.3.36
+
+- Add: Bind multimodal semantic results to source and prompt manifests, accept worker attempts atomically, expose read-only profile status, and enforce restart-safe timeout, retry, and concurrency limits.
+- Fix: Gate grouped and explicit finalization on exact accepted chunk identities; preserve complete graph outputs during partial recovery.
+
 ## 0.3.35
 
 - Perf: Reuse one canonical-root detection snapshot across grouped docs, mixed, and planning profile runs while retaining profile-specific filtering.

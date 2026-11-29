@@ -4,6 +4,16 @@ import pytest
 from graphify.multimodal import finalize_profile_run, prepare_profile_run
 
 
+def _accept_result(root, payload, chunk_num=1):
+    from graphify.orchestration import accept_result, reserve_attempt
+
+    attempt = reserve_attempt(root, "docs", chunk_num, worker_id="test-worker")
+    staging = __import__("pathlib").Path(attempt["staging_path"])
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    staging.write_text(json.dumps(payload), encoding="utf-8")
+    return accept_result(root, "docs", attempt["attempt_id"])
+
+
 def test_prepare_profile_run_writes_state_and_prompts(tmp_path):
     (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
         "profiles": {
@@ -65,7 +75,9 @@ def test_finalize_profile_run_writes_outputs_and_index(tmp_path):
         "output_tokens": 7,
     }))
 
-    result = finalize_profile_run(tmp_path, profile="docs", semantic_results_path=semantic_results, write_html=False)
+    _accept_result(tmp_path, json.loads(semantic_results.read_text()))
+
+    result = finalize_profile_run(tmp_path, profile="docs", write_html=False)
 
     assert result["profile_name"] == "docs"
     assert (tmp_path / "graphify-out" / "docs" / "graph.json").exists()
@@ -97,7 +109,8 @@ def test_incomplete_profile_refresh_preserves_sidecar_graph_report_and_index(tmp
     prepare_profile_run(tmp_path, profile="docs")
     semantic = tmp_path / "semantic.json"
     semantic.write_text(json.dumps({"nodes": [], "edges": [], "hyperedges": [], "input_tokens": 0, "output_tokens": 0}))
-    finalize_profile_run(tmp_path, profile="docs", semantic_results_path=semantic, write_html=False)
+    _accept_result(tmp_path, json.loads(semantic.read_text()))
+    finalize_profile_run(tmp_path, profile="docs", write_html=False)
     output_dir = tmp_path / "graphify-out" / "docs"
     preserved = {name: (output_dir / name).read_bytes() for name in ("graph.json", "GRAPH_REPORT.md")}
     index_before = (tmp_path / "graphify-out" / "index.json").read_bytes()
@@ -112,7 +125,7 @@ def test_incomplete_profile_refresh_preserves_sidecar_graph_report_and_index(tmp
     assert "Workload skip:" in refreshed_detection["warning"]
     assert sidecar.read_bytes() == sidecar_before
     with pytest.raises(ValueError, match="refresh was incomplete"):
-        finalize_profile_run(tmp_path, profile="docs", semantic_results_path=semantic, write_html=False)
+        finalize_profile_run(tmp_path, profile="docs", write_html=False)
     assert {name: (output_dir / name).read_bytes() for name in preserved} == preserved
     assert (tmp_path / "graphify-out" / "index.json").read_bytes() == index_before
 
@@ -130,9 +143,8 @@ def test_out_of_profile_workload_rejection_does_not_block_complete_refresh(tmp_p
     semantic.write_text(json.dumps({
         "nodes": [], "edges": [], "hyperedges": [], "input_tokens": 0, "output_tokens": 0,
     }))
-    finalize_profile_run(
-        tmp_path, profile="docs", semantic_results_path=semantic, write_html=False
-    )
+    _accept_result(tmp_path, json.loads(semantic.read_text()))
+    finalize_profile_run(tmp_path, profile="docs", write_html=False)
 
     outside_media = tmp_path / "media" / "outside.png"
     outside_media.parent.mkdir()
@@ -142,9 +154,7 @@ def test_out_of_profile_workload_rejection_does_not_block_complete_refresh(tmp_p
     assert detection["files"]["document"] == [str(guide)]
     assert "Workload skip:" not in (detection.get("warning") or "")
 
-    result = finalize_profile_run(
-        tmp_path, profile="docs", semantic_results_path=semantic, write_html=False
-    )
+    result = finalize_profile_run(tmp_path, profile="docs", write_html=False)
     assert result["profile_name"] == "docs"
     assert (tmp_path / "graphify-out" / "docs" / "graph.json").exists()
 
@@ -184,7 +194,9 @@ def test_finalize_profile_run_accepts_chunk_result_list(tmp_path):
         }
     ]))
 
-    result = finalize_profile_run(tmp_path, profile="docs", semantic_results_path=semantic_results, write_html=False)
+    _accept_result(tmp_path, json.loads(semantic_results.read_text()))
+
+    result = finalize_profile_run(tmp_path, profile="docs", write_html=False)
 
     assert result["profile_name"] == "docs"
     assert (tmp_path / "graphify-out" / "docs" / ".graphify-state" / "semantic-final.json").exists()
@@ -209,7 +221,7 @@ def test_finalize_profile_run_accepts_directory_of_batch_results(tmp_path):
     prepare_profile_run(tmp_path, profile="docs")
     batches = tmp_path / "batches"
     batches.mkdir()
-    (batches / "batch-01.json").write_text(json.dumps([
+    payload = [
         {
             "nodes": [
                 {
@@ -225,9 +237,11 @@ def test_finalize_profile_run_accepts_directory_of_batch_results(tmp_path):
             "input_tokens": 5,
             "output_tokens": 7,
         }
-    ]))
+    ]
+    (batches / "batch-01.json").write_text(json.dumps(payload))
+    _accept_result(tmp_path, payload)
 
-    result = finalize_profile_run(tmp_path, profile="docs", semantic_results_path=batches, write_html=False)
+    result = finalize_profile_run(tmp_path, profile="docs", write_html=False)
 
     assert result["profile_name"] == "docs"
     assert result["expected_chunks"] == 1
@@ -252,7 +266,7 @@ def test_finalize_profile_run_defaults_to_standard_semantic_results_dir(tmp_path
 
     prepare_profile_run(tmp_path, profile="docs")
     results_dir = tmp_path / "graphify-out" / "docs" / ".graphify-state" / "semantic-results"
-    (results_dir / "chunk-001.json").write_text(json.dumps([
+    payload = [
         {
             "nodes": [
                 {
@@ -268,7 +282,8 @@ def test_finalize_profile_run_defaults_to_standard_semantic_results_dir(tmp_path
             "input_tokens": 5,
             "output_tokens": 7,
         }
-    ]))
+    ]
+    _accept_result(tmp_path, payload)
 
     result = finalize_profile_run(tmp_path, profile="docs", write_html=False)
 
@@ -295,7 +310,7 @@ def test_finalize_profile_run_rejects_empty_default_results_dir(tmp_path):
     try:
         finalize_profile_run(tmp_path, profile="docs", write_html=False)
     except ValueError as exc:
-        assert "No semantic result JSON files found" in str(exc)
+        assert "incomplete for the current manifest" in str(exc)
     else:
         raise AssertionError("Expected finalize_profile_run to reject an empty default semantic-results dir")
 
@@ -330,10 +345,11 @@ def test_finalize_profile_run_rejects_missing_chunks_without_allow_partial(tmp_p
         }
     ]))
 
+    _accept_result(tmp_path, json.loads((batches / "batch-01.json").read_text()))
     try:
-        finalize_profile_run(tmp_path, profile="docs", semantic_results_path=batches, write_html=False)
+        finalize_profile_run(tmp_path, profile="docs", write_html=False)
     except ValueError as exc:
-        assert "Missing semantic chunk results" in str(exc)
+        assert "missing=['2']" in str(exc)
     else:
         raise AssertionError("Expected finalize_profile_run to reject missing chunk results")
 
@@ -358,7 +374,7 @@ def test_finalize_profile_run_allows_partial_with_threshold(tmp_path):
     prepare_profile_run(tmp_path, profile="docs", chunk_size=1)
     batches = tmp_path / "batches"
     batches.mkdir()
-    (batches / "batch-01.json").write_text(json.dumps([
+    payload = [
         {
             "nodes": [],
             "edges": [],
@@ -366,12 +382,13 @@ def test_finalize_profile_run_allows_partial_with_threshold(tmp_path):
             "input_tokens": 1,
             "output_tokens": 1,
         }
-    ]))
+    ]
+    (batches / "batch-01.json").write_text(json.dumps(payload))
+    _accept_result(tmp_path, payload)
 
     result = finalize_profile_run(
         tmp_path,
         profile="docs",
-        semantic_results_path=batches,
         write_html=False,
         allow_partial=True,
         max_failed_chunks=1,

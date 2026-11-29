@@ -662,8 +662,13 @@ def _find_semantic_input_for_profile(
     """Resolve an optional per-profile semantic result path for high-level run/update commands."""
     if not semantic_root:
         from graphify.multimodal import _semantic_results_dir_for_profile
+        from graphify.orchestration import profile_status
 
         default_dir = _semantic_results_dir_for_profile(root_path.resolve(), profile_name)
+        manifest_path = default_dir.parent / "manifest-identity.json"
+        if manifest_path.exists():
+            status = profile_status(root_path, profile_name)
+            return default_dir if not status["expected"] or (default_dir.exists() and any(default_dir.glob("*.json"))) else None
         return default_dir if default_dir.exists() and any(default_dir.glob("*.json")) else None
     root = Path(semantic_root)
     if root.is_dir():
@@ -819,20 +824,18 @@ def main() -> None:
         print("    --follow-symlinks      include symlinked files during detect/code collection")
         print("    --chunk-size N         semantic chunk size for multimodal profiles (default 22)")
         print("    --deep-mode            render deep semantic extraction prompts")
-        print("    --semantic PATH        optional per-profile semantic result file/dir root for finalize")
-        print("    --allow-partial        allow missing semantic chunks when finalizing from provided results")
+        print("    --semantic PATH        optional per-profile accepted result directory root")
+        print("    --allow-partial        explicit recovery for missing semantic chunks")
         print("    --max-failed-chunks N  maximum missing semantic chunks allowed with --allow-partial")
         print("  update <code|docs|all> [path]  alias for `graphify run ...`")
         print("  prepare-profile [path]  prepare a multimodal profile-scoped run and write semantic prompt artifacts")
-        print("    --profile NAME        required named profile to prepare")
-        print("    --chunk-size N        semantic chunk size (default 22)")
-        print("    --deep-mode          render prompts with deep semantic extraction guidance")
-        print("    --follow-symlinks    include symlinked files during detect()")
+        print("  profile-status [path]   show read-only semantic chunk status for a prepared profile")
+        print("    --profile NAME        required named profile")
         print("  finalize-profile [path]  finalize a prepared multimodal profile run from semantic JSON")
         print("    --profile NAME        required named profile to finalize")
-        print("    --semantic PATH       optional JSON file or directory containing semantic output or chunk results")
+        print("    --semantic PATH       optional canonical accepted-result directory")
         print("                         defaults to graphify-out/<profile>/.graphify-state/semantic-results/")
-        print("    --allow-partial       finalize even if some chunk results are missing")
+        print("    --allow-partial       explicit recovery; preserves an existing complete graph")
         print("    --max-failed-chunks N maximum missing chunk results allowed with --allow-partial")
         print("    --graphml             also export graph.graphml")
         print("    --no-html             skip graph.html generation")
@@ -1374,6 +1377,31 @@ def main() -> None:
             print("Semantic extraction is required before finalizing this profile.")
         else:
             print("No semantic extraction is required for this prepared profile run.")
+    elif cmd == "profile-status":
+        from graphify.orchestration import profile_status
+
+        path = Path(".")
+        profile = None
+        args = sys.argv[2:]
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--profile" and i + 1 < len(args):
+                profile = args[i + 1]
+                i += 2
+            elif arg.startswith("--profile="):
+                profile = arg.split("=", 1)[1]
+                i += 1
+            elif arg.startswith("-"):
+                print("Usage: graphify profile-status [path] --profile NAME", file=sys.stderr)
+                sys.exit(1)
+            else:
+                path = Path(arg)
+                i += 1
+        if not profile:
+            print("Usage: graphify profile-status [path] --profile NAME", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(profile_status(path, profile), sort_keys=True))
     elif cmd == "finalize-profile":
         from graphify.multimodal import finalize_profile_run
 

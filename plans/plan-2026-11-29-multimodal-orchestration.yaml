@@ -1,6 +1,6 @@
 plan_id: graphify-multimodal-semantic-orchestration-2026-11-29
 title: Orchestrate multimodal profile chunks through the existing Graphify pipeline
-status: proposed; controller-review-required-before-implementation
+status: implementation-complete; verifier-review-pending
 created: 2026-11-29
 owner: graphify-lead-92369b
 source: TODO.md; controller assignment gfc-2026-11-29-graphify-next-5
@@ -126,5 +126,24 @@ plan:
       fatal_on_failure: true
 
 review_gate:
-  - "This remains a plan-first proposal. The verifier requested stable manifest/input binding, atomic acceptance, complete checks in every finalization path, explicit partial recovery, durable bounds, and fake dispatcher/clock coverage before implementation."
-  - "No orchestration implementation, dispatch, or target-repo output generation is authorized until the controller's stated verifier review of this revision."
+  - "Controller accepted revision 3 (commit 956c749; VERIFY -36c) and authorized the repository implementation in gfc-2026-11-29-orchestration-build-go."
+  - "Implementation is ready for verifier review after the 0.3.36 commit; no shared install was performed."
+
+implementation_verification:
+  commit: recorded in the controller handoff section
+  version: 0.3.36
+  tests:
+    python_3_10_10: "619 passed"
+    python_3_14_9: "619 passed"
+    focused_python_3_10_10: "58 passed"
+    focused_python_3_14_9: "58 passed"
+  diff_check: passed
+  accepted_items:
+    - "Manifest and per-chunk identities bind exact prompts, selected source inventory, and source bytes; changed sources invalidate old attempts even when chunk ordinals recur."
+    - "Attempt-specific staging, validation, atomic acceptance metadata, duplicate and late rejection, and prior accepted payload archival preserve the existing semantic result object/list schema."
+    - "Read-only profile status reports valid, missing, invalid, stale, duplicate, rejected, pending, exhausted, failed, and live-worker state."
+    - "Automatic and explicit finalization require accepted exact chunk identities for the current manifest; flattened object counts are not used."
+    - "Partial recovery preserves existing graph, report, sidecar, and index files; zero-chunk cache-only profiles can finalize without dispatch."
+    - "Durable root-wide attempt ledger enforces two attempts per manifest/chunk, 600-second maximum task deadline, maximum four live workers per target root, shorter runtime limits, and slot retention until confirmed termination."
+    - "Fake-clock restart tests cover cap one, timeout with a surviving worker, pending retry and second chunk, late output rejection, attempt exhaustion, runtime limits, and workload-rejected inputs."
+    - "Network-denial fixture covers test_main.py, test_multimodal.py, and test_orchestration.py; Claude and Codex skill workflows updated."

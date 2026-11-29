@@ -636,12 +636,16 @@ def test_grouped_docs_snapshot_preserves_outputs_and_unrelated_index(
     }
     for name in profiles:
         prepared = prepare_profile_run(tmp_path, profile=name)
-        results_dir = prepared["results_dir"]
-        (results_dir / "chunk-001.json").write_text(json.dumps(result_payload))
+        from graphify.orchestration import accept_result, reserve_attempt
+
+        attempt = reserve_attempt(tmp_path, name, 1, worker_id="snapshot-test")
+        staged = Path(attempt["staging_path"])
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_text(json.dumps(result_payload))
+        accept_result(tmp_path, name, attempt["attempt_id"])
         finalize_profile_run(
             tmp_path,
             profile=name,
-            semantic_results_path=results_dir,
             write_html=False,
         )
 
@@ -834,6 +838,26 @@ def test_main_finalize_profile_requires_semantic(monkeypatch):
 
     assert captured["profile"] == "docs"
     assert captured["semantic_results_path"] is None
+
+
+def test_main_profile_status_prints_one_json_object_without_writing(tmp_path, monkeypatch, capsys):
+    from graphify.multimodal import prepare_profile_run
+
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({"profiles": {"docs": {"includes": ["docs/**"], "excludes": [], "purpose": "Docs"}}}))
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "guide.md").write_text("guide\n")
+    prepare_profile_run(tmp_path, profile="docs")
+    before = {p.relative_to(tmp_path).as_posix(): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    monkeypatch.setattr(sys, "argv", ["graphify", "profile-status", str(tmp_path), "--profile", "docs"])
+
+    main()
+
+    output = capsys.readouterr().out
+    assert output.count("\n") == 1
+    assert json.loads(output)["missing"] == ["1"]
+    after = {p.relative_to(tmp_path).as_posix(): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert before == after
 
 
 def test_main_finalize_profile_invokes_runner(monkeypatch, tmp_path):

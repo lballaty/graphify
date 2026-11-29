@@ -83,6 +83,10 @@ def prepare_profile_run(
     semantic_path = state_dir / "semantic-prep.json"
     prompts_path = state_dir / "semantic-prompts.json"
     metadata_path = state_dir / "run-metadata.json"
+    from graphify.orchestration import build_manifest, save_manifest
+
+    manifest = build_manifest(root_path, prepared["profile_name"], prompts, detection, cached_semantic=semantic["cached"])
+    manifest_path = save_manifest(root_path, prepared["profile_name"], manifest)
 
     detection_path.write_text(json.dumps(detection, indent=2) + "\n", encoding="utf-8")
     ast_path.write_text(json.dumps(ast, indent=2) + "\n", encoding="utf-8")
@@ -108,6 +112,7 @@ def prepare_profile_run(
         "deep_mode": deep_mode,
         "chunk_size": chunk_size,
         "semantic_chunks": total_chunks,
+        "manifest_id": manifest["manifest_id"],
     }
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
@@ -148,6 +153,10 @@ def finalize_profile_run(
     metadata = json.loads((state_dir / "run-metadata.json").read_text(encoding="utf-8"))
     detection = json.loads((state_dir / "detection.json").read_text(encoding="utf-8"))
     ast = json.loads((state_dir / "ast.json").read_text(encoding="utf-8"))
+    manifest_path = state_dir / "manifest-identity.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if metadata.get("manifest_id") != manifest.get("manifest_id"):
+        raise ValueError("Prepared profile state is incomplete or inconsistent; rerun prepare-profile before finalizing.")
 
     if any(
         line.startswith("Workload skip:")
@@ -166,58 +175,73 @@ def finalize_profile_run(
         if not semantic_input.is_absolute():
             semantic_input = Path.cwd() / semantic_input
     if semantic_input.is_dir():
-        if not any(semantic_input.glob("*.json")):
+        expected_results_dir = _semantic_results_dir_for_profile(root_path, metadata["profile_name"]).resolve()
+        if semantic_input.resolve() != expected_results_dir:
             raise ValueError(
-                f"No semantic result JSON files found in {semantic_input}. "
-                "Run semantic extraction first or pass --semantic PATH."
+                "Finalization only accepts results atomically accepted into this profile's "
+                f"semantic-results directory: {expected_results_dir}"
             )
-        chunk_results: list[dict] = []
-        for path in sorted(semantic_input.glob("*.json")):
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, list):
-                chunk_results.extend(raw)
-            elif isinstance(raw, dict):
-                chunk_results.append(raw)
-            else:
-                raise ValueError(
-                    f"Semantic result file {path} must contain a JSON object or list of JSON objects."
-                )
-        expected_chunks = metadata.get("semantic_chunks", 0)
-        completed_chunks = len(chunk_results)
-        failed_chunks = max(expected_chunks - completed_chunks, 0)
-        if failed_chunks:
-            if not allow_partial:
-                raise ValueError(
-                    f"Missing semantic chunk results: expected {expected_chunks}, got {completed_chunks}. "
-                    "Pass --allow-partial to finalize with missing chunks."
-                )
-            threshold = max_failed_chunks if max_failed_chunks is not None else expected_chunks // 2
-            if failed_chunks > threshold:
-                raise ValueError(
-                    f"Too many semantic chunks failed or are missing: {failed_chunks} of {expected_chunks}. "
-                    f"Threshold is {threshold}."
-                )
+        from graphify.orchestration import profile_status
+
+        current = profile_status(root_path, metadata["profile_name"])
+        expected_chunks = len(current["expected"])
+        completed_ids = set(current["valid"])
+        failed_chunks = expected_chunks - len(completed_ids)
+        if current["rejected"]:
+            raise ValueError("Profile has workload-rejected inputs; dispatch and finalization are blocked.")
+        if current["duplicate"]:
+            raise ValueError(f"Unexpected or duplicate semantic result files: {current['duplicate']}")
+        if failed_chunks and not allow_partial:
+            raise ValueError(
+                "Semantic results are incomplete for the current manifest: "
+                f"missing={current['missing']}, invalid={current['invalid']}, stale={current['stale']}. "
+                f"Chunk identities: {current['issues']}. "
+                "Use --allow-partial only for explicit recovery."
+            )
+        threshold = max_failed_chunks if max_failed_chunks is not None else expected_chunks // 2
+        if failed_chunks > threshold:
+            raise ValueError(
+                f"Too many semantic chunks failed or are missing: {failed_chunks} of {expected_chunks}. "
+                f"Threshold is {threshold}. Missing={current['missing']}, invalid={current['invalid']}, stale={current['stale']}"
+            )
+        results_dir = _semantic_results_dir_for_profile(root_path, metadata["profile_name"])
+        chunk_results = []
+        for ordinal in current["valid"]:
+            chunk_file = results_dir / f"chunk-{int(ordinal):03d}.json"
+            raw = json.loads(chunk_file.read_text(encoding="utf-8"))
+            chunk_results.extend(raw if isinstance(raw, list) else [raw])
         semantic_new = combine_semantic_chunk_results(chunk_results)
     else:
-        raw_semantic = json.loads(semantic_input.read_text(encoding="utf-8"))
-        if isinstance(raw_semantic, list):
-            semantic_new = combine_semantic_chunk_results(raw_semantic)
-            completed_chunks = len(raw_semantic)
-        elif isinstance(raw_semantic, dict):
-            semantic_new = raw_semantic
-            completed_chunks = metadata.get("semantic_chunks", 0)
-        else:
-            raise ValueError("Semantic results must be a JSON object or a list of JSON objects.")
-        expected_chunks = metadata.get("semantic_chunks", 0)
-        failed_chunks = max(expected_chunks - completed_chunks, 0)
+        raise ValueError(
+            "Semantic results must be accepted into this profile's semantic-results directory; "
+            "use attempt staging and Graphify's accept-result API before finalizing."
+        )
+    completed_chunks = expected_chunks - failed_chunks
 
     semantic = finalize_semantic_extraction(
         json.loads((state_dir / "semantic-prep.json").read_text(encoding="utf-8"))["cached"],
         semantic_new,
         root=root_path,
     )
-    extraction = finalize_profile_extraction(ast, semantic)
     output_dir = Path(metadata["output_dir"])
+    if failed_chunks and allow_partial and (output_dir / "graph.json").is_file():
+        # Recovery data is retained for inspection, while the last complete graph
+        # and its registered sidecars/index remain the published profile output.
+        (state_dir / "semantic-partial.json").write_text(json.dumps(semantic, indent=2) + "\n", encoding="utf-8")
+        prior_graph = json.loads((output_dir / "graph.json").read_text(encoding="utf-8"))
+        return {
+            "output_dir": output_dir,
+            "profile_name": metadata["profile_name"],
+            "graph_nodes": len(prior_graph.get("nodes", [])),
+            "graph_edges": len(prior_graph.get("edges", [])),
+            "communities": 0,
+            "html_written": False,
+            "expected_chunks": expected_chunks,
+            "completed_chunks": completed_chunks,
+            "failed_chunks": failed_chunks,
+            "partial_preserved": True,
+        }
+    extraction = finalize_profile_extraction(ast, semantic)
     outputs = build_graph_outputs(
         extraction,
         detection,

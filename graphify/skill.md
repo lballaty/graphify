@@ -67,7 +67,7 @@ Use the higher-level grouped commands when the repo already has saved profiles i
   - refreshes saved `kind=code` profiles through the fast rebuild path
 - `/graphify run docs <path>`
   - prepares saved `kind=docs`, `kind=mixed`, and `kind=planning` profiles
-  - if `graphify-out/<profile>/.graphify-state/semantic-results/` already contains JSON batch files, Graphify finalizes that profile automatically
+  - auto-finalizes only when all current-manifest chunk results have been accepted; stale or incomplete results stop before graph outputs change
 - `/graphify run all <path>`
   - processes code and docs/multimodal groups independently; a missing group is a successful no-op, and a code failure does not prevent the docs group from running
 - `/graphify update ...`
@@ -77,9 +77,13 @@ For grouped multimodal runs, Graphify standardizes the handoff paths:
 - `graphify-out/<profile>/.graphify-state/semantic-prompts/`
   - one `chunk-XXX.txt` prompt file and one `chunk-XXX.json` metadata file per semantic chunk
 - `graphify-out/<profile>/.graphify-state/semantic-results/`
-  - drop one `chunk-XXX.json` extraction result file per completed chunk here
+  - Graphify places each atomically accepted `chunk-XXX.json` result here; workers write to unique attempt staging paths instead
 
-Once the results directory has JSON files for a prepared profile, rerun `/graphify run docs <path>` or `/graphify run all <path>` and Graphify will auto-finalize that profile. You can also call `/graphify finalize-profile <path> --profile NAME` directly; it now defaults to the standard `semantic-results/` directory when `--semantic` is omitted.
+Use `graphify profile-status <path> --profile NAME` to read one JSON status object with expected, valid, missing, invalid, stale, duplicate, and workload-rejected chunks. It does not modify the target repository. A zero-chunk cache-only run is ready to finalize without dispatch.
+
+For each pending chunk, the coordinator calls `reserve_attempt(root, profile, chunk_num, worker_id=...)` from `graphify.orchestration`. Give the worker only its own prompt and the returned unique staging destination. The result keeps the existing Graphify object/list JSON schema. After the worker returns, call `accept_result(root, profile, attempt_id)`; after the runtime confirms worker termination, call `worker_terminated(root, profile, attempt_id)`. A worker that times out, remains live, or has unknown liveness keeps its root-wide slot across restart. The coordinator allows at most two attempts per manifest/chunk and at most four live workers per target root; a shorter runtime timeout or concurrency cap takes precedence. Late, duplicate, and old-manifest attempts cannot replace accepted output.
+
+Rerun `/graphify run docs <path>` or `/graphify run all <path>` after acceptance; Graphify checks exact chunk identities before auto-finalizing. `graphify finalize-profile <path> --profile NAME` uses the same accepted-result checks. `--allow-partial` is an explicit recovery path; if a complete graph already exists, partial semantic recovery is retained separately and leaves the graph, report, sidecars, and index untouched.
 
 ### Driving semantic extraction with subagents — read the manifest once
 
@@ -87,7 +91,7 @@ When you fan out subagents to extract a prepared docs/multimodal profile:
 
 - The orchestrator reads the run structure **once**. Hand each subagent **only its own `chunk-XXX.txt`** prompt file — that file already contains its file list and extraction schema.
 - **Do NOT have each subagent read the whole `.graphify-state/semantic-prompts.json` manifest.** That manifest can be 40–70k tokens; making N subagents each load it to find one ~1k-token slice wastes roughly N× the tokens. The per-chunk `chunk-XXX.txt` files exist precisely so subagents never touch the manifest.
-- Each subagent writes its result to `semantic-results/chunk-XXX.json`; the run is resumable by skipping any chunk whose result file already exists (extraction runs on your subscription, so a tripped session limit can simply be resumed).
+- Each subagent writes its result to its unique attempt staging destination; never write directly into `semantic-results/`. Resume by asking `profile-status` which current-manifest chunks lack an accepted result, then retry only eligible chunks.
 
 ### Deduplicate docs corpora before extraction
 
