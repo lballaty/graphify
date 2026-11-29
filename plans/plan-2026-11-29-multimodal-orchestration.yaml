@@ -21,18 +21,22 @@ current_state:
 proposed_workflow:
   prepare:
     command: "graphify run docs TARGET_ROOT or graphify run all TARGET_ROOT"
-    result: "One prepared run state per matching profile, written below graphify-out/PROFILE/.graphify-state/."
+    result: "One prepared run state per matching profile, written below graphify-out/PROFILE/.graphify-state/. Record a stable manifest identity derived from the prepared source inventory and exact prompt inputs; each chunk identity includes its manifest identity and prompt/input digest, not just its recurring ordinal filename."
   enumerate:
-    - "Coordinator reads semantic-prompts.json once per profile to establish expected chunk numbers and total_chunks."
-    - "Dispatch only chunks whose semantic-results/chunk-XXX.json file is absent or invalid. Existing valid results are retained and skipped on resume."
+    - "Coordinator reads semantic-prompts.json once per profile, binds it to the prepared manifest identity, and establishes the exact expected chunk IDs and total_chunks."
+    - "Dispatch only chunks without one accepted, valid result matching the same manifest and chunk-input identity. A result from an older manifest is stale even when its chunk ordinal and filename recur."
     - "Give each worker only its matching semantic-prompts/chunk-XXX.txt file; do not fan the full manifest out to workers."
   dispatch_and_retry:
     - "Use only the active assistant runtime's existing subagent/task mechanism; do not call an external model API or create provider credentials."
-    - "Use the runtime's native per-task timeout. Retry a timed-out, missing, or invalid chunk at most once (two attempts total); preserve completed chunk files across retries."
-    - "If an attempt fails twice, leave the profile prepared, report failed chunk numbers, and stop before finalization."
+    - "Persist an attempt ledger keyed by manifest identity and chunk identity before dispatch. It records attempt IDs/counts, deadlines, and terminal/accepted state, so the two-attempt maximum survives coordinator restarts."
+    - "Set a per-attempt deadline and a maximum number of concurrently dispatched workers. If the runtime cannot cancel or enforce a timeout, stop waiting at the coordinator deadline and quarantine that attempt's staging output; late output cannot be accepted or replace a result. Do not start retries beyond the persisted two-attempt budget."
+    - "Give each attempt a unique staging destination. Validate the returned result against the current manifest and chunk input, then atomically promote it to the accepted result path only if that attempt remains eligible. Duplicate submissions are idempotently rejected; late, stale-manifest, and superseded attempts cannot replace an accepted result."
+    - "If an attempt fails twice, leave the profile prepared, report failed chunk IDs and reasons, and stop before finalization."
   collect_and_finalize:
-    - "Collect each result at its corresponding chunk-XXX.json path using the existing semantic result object/list format. Do not merge or rewrite Graphify graph data in the assistant."
-    - "Before automatic finalize, confirm exactly one valid result per expected chunk and report missing/invalid chunk numbers. Partial finalization remains an explicit recovery action through the existing --allow-partial options."
+    - "Keep accepted chunk payloads in the existing semantic result object/list format at semantic-results/chunk-XXX.json; keep manifest, input, and accepted-attempt identity metadata in separate state metadata so the consumed result schema is unchanged. Do not merge or rewrite Graphify graph data in the assistant."
+    - "Every automatic finalization path, including grouped run auto-finalization when result JSON exists and directory-based finalization, must validate against the same current manifest and require exactly one accepted valid result for every expected chunk ID. Do not use a flattened count of JSON objects as a completeness test."
+    - "Define partial recovery explicitly through existing --allow-partial options: it must identify accepted/missing/invalid/stale chunks, cannot mutate accepted results, and must preserve the last complete graph/report/sidecars/index until a complete replacement is ready."
+    - "Before finalization, report missing, invalid, duplicate, stale, and exhausted chunk IDs. Exercise automatic and explicit partial paths through real CLI entry points."
     - "After complete collection, use graphify run docs/all to finalize with the existing build_graph_outputs and graph index registration path."
 
 proposed_interface:
@@ -53,36 +57,61 @@ proposed_interface:
 
 invariants:
   - "Keep graph.json, GRAPH_REPORT.md, graph.html, optional graph.graphml, index.json, semantic prompt, and semantic result schemas unchanged."
-  - "Keep result files in the existing per-profile semantic-results directory and do not overwrite valid completed results on resume."
-  - "Only finalize after complete validated results by default; partial finalization remains explicit."
+  - "Keep accepted payload files in the existing per-profile semantic-results directory and preserve their object/list schema; store run/attempt identity metadata separately."
+  - "Never overwrite or demote an accepted valid result on duplicate, late, stale, or superseded attempts."
+  - "A manifest identity covers the prepared source inventory and exact prompt/input bytes; changing a source with the same chunk number creates a different identity and makes old attempts ineligible."
+  - "Only finalize after exactly one accepted result per expected chunk for the same manifest; check this in every automatic finalization path. Partial finalization remains an explicit recovery action."
   - "An incomplete, timed-out, or invalid run leaves the prior graph, report, sidecars, and index bytes unchanged."
   - "The status surface is read-only and target-root based; no target-repo wrapper or preinstalled Graphify integration is required."
   - "No provider client, API key, model-specific dispatch library, or new graph output format is introduced."
-  - "Retries and concurrency are bounded; failures are reported by profile and chunk without hiding the original error."
+  - "Deadlines, concurrency and the two-attempt maximum are explicit, bounded and durable across coordinator restarts. If a runtime cannot cancel timed-out work, late results remain quarantined and ineligible."
+  - "Carry existing original-path workload rejections through status, dispatch eligibility, and finalization checks; rejected inputs are never dispatched."
+  - "Failures are reported by profile and stable chunk identity without hiding the original error."
 
 plan:
   goal_validation:
-    - "A synthetic docs profile can be prepared, its pending chunks enumerated, missing work resumed, and complete results finalized through the existing shared pipeline."
-    - "Timeout/invalid-result cases stop before finalization, preserve prior graph/index bytes, and return an actionable list of failed or missing chunk numbers."
+    - "A synthetic docs profile can be prepared, identified by manifest/input digests, enumerated, resumed, and finalized only after one accepted result exists for each expected chunk in that same manifest."
+    - "Interrupted runs, a changed source with a reused chunk number, duplicate/late attempts, stale manifests, and restart-time retry exhaustion are handled deterministically; late results cannot replace accepted results."
+    - "Grouped auto-finalize and directory finalization reject duplicate, flattened, stale, and partial result sets; cache-only/zero-pending runs remain correct. Explicit partial recovery preserves prior complete outputs."
+    - "Fake dispatcher and fake clock tests cover per-attempt deadlines, late success, bounded concurrency, retry exhaustion after restart, and runtime inability to cancel/enforce timeout, with network access denied and no rejected input dispatched."
+    - "Timeout/invalid-result cases stop before finalization, preserve prior graph/report/sidecar/index bytes, and return actionable stable chunk IDs and reasons."
     - "The same skill workflow is documented for Claude and Codex; both full Python 3.10 and 3.14 suites pass."
   steps:
+    - id: bind-manifests-and-atomic-results
+      description: Bind attempt results to immutable prepared inputs and accept them atomically without allowing duplicate or late replacement.
+      command: "Add stable manifest and per-chunk input identities, a restart-safe attempt ledger, attempt-specific staging paths, result validation, and atomic acceptance metadata while preserving the existing result payload schema."
+      validation: "With a fake dispatcher, interrupt and resume a run; edit a source while retaining the same chunk ordinal; submit duplicate, stale, superseded, and late attempts. Assert only one eligible result is accepted and a late result never replaces it."
+      depends_on: []
+      fatal_on_failure: true
     - id: implement-read-only-status
       description: Add a target-root status helper that identifies complete, missing, and invalid semantic chunk results.
       command: "Implement the approved profile-status API in Graphify and add temporary-root tests in tests/test_multimodal.py and tests/test_main.py."
-      validation: "Tests assert JSON output, no writes, profile/chunk association, malformed result reporting, and unchanged graph/index bytes."
-      depends_on: []
+      validation: "Tests assert one JSON object, no writes, same-manifest profile/chunk identity, accepted/missing/invalid/duplicate/stale classification, and unchanged graph/report/sidecar/index bytes."
+      depends_on: [bind-manifests-and-atomic-results]
+      fatal_on_failure: true
+    - id: gate-all-finalization-paths
+      description: Make all automatic finalization paths check exact completeness against the current manifest; define explicit partial recovery and protect prior complete outputs.
+      command: "Update grouped run auto-finalization and directory finalization to count expected chunk IDs and accepted same-manifest results, never flattened JSON objects. Preserve prior complete outputs until a complete replacement is ready."
+      validation: "Exercise real CLI cases for zero-pending/cache-only, duplicate chunks, two objects in one result file hiding a missing chunk, stale manifest, invalid result, explicit partial recovery, and preservation of prior graph/report/sidecar/index bytes."
+      depends_on: [bind-manifests-and-atomic-results]
+      fatal_on_failure: true
+    - id: enforce-resumable-dispatch-limits
+      description: Enforce per-attempt deadlines, maximum concurrency and the durable two-attempt budget, including runtimes that cannot cancel timed-out work.
+      command: "Implement dispatch coordination through a fakeable runtime adapter and injected clock; persist deadline/attempt transitions before dispatch and isolate timed-out staging outputs. Carry current workload rejections through the dispatch decision."
+      validation: "Under a network-denial fixture, use a fake dispatcher and fake clock for timeout, late success, max concurrency, retry exhaustion after restart, non-cancellable timeout behavior, and rejected-input non-dispatch."
+      depends_on: [bind-manifests-and-atomic-results]
       fatal_on_failure: true
     - id: update-assistant-orchestration
       description: Document bounded dispatch, resume, retry, and finalize behavior in both Graphify assistant skills.
       command: "Update graphify/skill.md and graphify/skill-codex.md with the approved assistant-runtime orchestration workflow."
-      validation: "Review that workers receive only their chunk prompt, retries are bounded, existing valid results are preserved, and no provider client is implied."
-      depends_on: [implement-read-only-status]
+      validation: "Review that workers receive only their chunk prompt and isolated attempt destination; deadlines/concurrency are explicit, retries persist across restart, accepted results are preserved, and no provider client is implied."
+      depends_on: [implement-read-only-status, gate-all-finalization-paths, enforce-resumable-dispatch-limits]
       fatal_on_failure: true
     - id: verify-resume-and-finalize
       description: Verify complete, partial, invalid, and resumed chunk runs through the real CLI entry points on synthetic target roots.
       command: "Run /tmp/graphify-verify-310/bin/python -m pytest -q tests/test_multimodal.py tests/test_main.py and /tmp/graphify-verify-314/bin/python -m pytest -q tests/test_multimodal.py tests/test_main.py."
-      validation: "All focused tests pass; complete runs preserve graph/index schemas; incomplete runs leave prior graph/report/index bytes unchanged."
-      depends_on: [implement-read-only-status, update-assistant-orchestration]
+      validation: "All focused tests pass for grouped and directory finalizers, zero-pending/cache-only, duplicate, flattened, stale, invalid and partial cases; complete runs preserve graph/index schemas; incomplete runs leave prior graph/report/sidecar/index bytes unchanged."
+      depends_on: [implement-read-only-status, gate-all-finalization-paths, enforce-resumable-dispatch-limits, update-assistant-orchestration]
       fatal_on_failure: true
     - id: full-suite
       description: Run both full suites after the approved orchestration implementation.
@@ -92,5 +121,5 @@ plan:
       fatal_on_failure: true
 
 review_gate:
-  - "This is a plan-first proposal only. The controller requested the plan before any build; no orchestration implementation, dispatch, or target-repo output generation has started."
-  - "Controller review should confirm the CLI/API boundary and bounded retry contract before implementation."
+  - "This remains a plan-first proposal. The verifier requested stable manifest/input binding, atomic acceptance, complete checks in every finalization path, explicit partial recovery, durable bounds, and fake dispatcher/clock coverage before implementation."
+  - "No orchestration implementation, dispatch, or target-repo output generation is authorized until the controller's stated verifier review of this revision."

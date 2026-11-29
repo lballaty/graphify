@@ -1,6 +1,6 @@
 plan_id: graphify-profile-performance-2026-11-29
 title: Reuse root detection across grouped multimodal profile runs
-status: proposed; controller-review-required-before-implementation
+status: approved; implementation-authorized-after-revision-commit
 created: 2026-11-29
 owner: graphify-lead-92369b
 source: TODO.md; controller assignment gfc-2026-11-29-graphify-next-5
@@ -11,8 +11,14 @@ objective: >
   keeping the MCP search index scoped to the graph/server that owns it.
 
 measurement:
-  environment: "macOS, system Python 3.14.3, Graphify checkout at 3927943"
-  synthetic_target: "/tmp/test-repo-graphifyperf-20261129-q7m2 (removed after measurement)"
+  historical_environment: "macOS, system Python 3.14.3, Graphify checkout at 3927943"
+  historical_synthetic_target: "/tmp/test-repo-graphifyperf-20261129-q7m2 (removed after measurement)"
+  reproducibility:
+    fixture: "Repo-owned tests/fixtures/profile-performance/: exactly six source files, saved docs and planning profile definitions, expected graph labels, and the 20 MCP query strings. Keep source bytes and expected paths fixed and small enough for offline runs."
+    command: "python scripts/benchmark_profile_performance.py --offline --runs 11"
+    environments: "Run the same command with /tmp/graphify-verify-310/bin/python and /tmp/graphify-verify-314/bin/python from a clean checkout; the command must not download dependencies or call a model/provider."
+    timing: "Report per-environment medians separately from deterministic gates; timing is informative and is not a pass/fail threshold."
+    deterministic_gates: "Require profile output equality and a measured N-to-one raw-detection-call count for N grouped profiles. Require indexed/unindexed query-result equality and per-loaded-graph index isolation."
   profile_detection:
     fixture: "6 synthetic files across src, docs, and plans; 2 saved multimodal profiles (docs and planning), matching the groups handled by the grouped docs pipeline."
     method: "Eleven-run median comparing detect_for_profile once per multimodal profile against one detect(root.resolve()) followed by filter_detection_for_profile for each saved profile. The shared and separate payloads were compared for equality before timing."
@@ -55,27 +61,39 @@ invariants:
   - "For identical root bytes and profile definitions, each profile's detection payload must be byte-for-byte JSON-equivalent to independent detection, including warnings, workload skips, totals, and selected paths."
   - "Resolve the target root once and pass that canonical path to both detect and profile filtering; symlink aliases must not empty include matches."
   - "Never share mutable filtered profile payloads between profiles."
+  - "Carry original-path workload rejection records through the shared raw snapshot and prove selected and excluded paths match independent per-profile detection exactly."
   - "Do not cache across separate invocations; every invocation observes file changes present at its start."
-  - "Preserve graph, report, semantic prompt/result, index, and saved-profile schemas and output locations."
-  - "MCP indexed and unindexed helper results remain equal; the per-server index is discarded with its graph/server."
+  - "For independent and shared grouped paths, compare prompts, graph/report content, and index entries; retain and verify an unrelated pre-existing index entry."
+  - "Before the second invocation, separately change, add, and remove source files; each run/update output must reflect the current tree and must not reuse the prior invocation's snapshot."
+  - "Preserve graph, report, semantic prompt/result, index, and saved-profile schemas and output locations; grouped CLI stdout remains exactly one JSON object."
+  - "For MCP, repeat all 20 fixture queries against one loaded graph, then query a second graph with different labels; indexed and unindexed results stay equal and no labels or index entries leak between graphs."
+  - "The per-server index is discarded with its graph/server."
   - "No target-repo wrappers, external provider client, or additional persistent state are introduced."
 
 plan:
   goal_validation:
-    - "A grouped docs run calls raw detect once for N multimodal profiles and retains profile-equivalent detections."
-    - "Synthetic benchmark shows a repeatable reduction in grouped detection time on both Python 3.10 and 3.14 without output/schema changes."
-    - "The existing MCP one-index-per-server path remains result-equivalent and passes query/search tests."
+    - "The checked-in offline fixture reproduces the workload on Python 3.10 and 3.14; medians are reported separately and timing is not a deterministic gate."
+    - "A grouped run/update calls raw detect exactly once for N multimodal profiles; independent and shared detections and downstream prompts, graphs/reports, and index entries are equal, including the unrelated existing index entry."
+    - "Selected/excluded files and original-path workload rejections match between independent and shared execution."
+    - "A subsequent invocation after source change, addition, and removal reflects those edits; grouped stdout is one JSON object."
+    - "Repeated MCP queries against one loaded graph and then a second graph with different labels return equal indexed/unindexed results with isolated indexes."
   steps:
+    - id: make-benchmark-reproducible
+      description: Check in the exact fixture and offline benchmark command used to measure profile detection and MCP searches.
+      command: "Add tests/fixtures/profile-performance/ and scripts/benchmark_profile_performance.py with six source files, saved definitions, expected graph labels, and 20 query strings."
+      validation: "Run the command from a clean checkout with both Python 3.10 and 3.14 environments; verify no network/provider access, output equality, and measured N-to-one detection-call count. Report timing medians separately."
+      depends_on: []
+      fatal_on_failure: true
     - id: implement-run-scoped-detection
       description: Add an internal run-scoped detection snapshot shared only across profiles in one grouped docs/all invocation.
-      command: "Edit graphify/pipeline.py, graphify/multimodal.py, and graphify/__main__.py to let _run_high_level pass one canonical-root detection snapshot through profile preparation."
-      validation: "Add temporary-root tests that compare each shared-snapshot detection payload with detect_for_profile for docs, mixed, and planning profiles, including workload warnings and symlinked /tmp roots."
-      depends_on: []
+      command: "Edit graphify/pipeline.py, graphify/multimodal.py, and graphify/__main__.py to let _run_high_level pass one canonical-root detection snapshot through profile preparation. Add grouped run and update compatibility/invalidation fixtures."
+      validation: "Compare independent and shared selected/excluded files, original-path workload rejections, each filtered detection payload, prompts, graph/report content, and index entries (including an unrelated existing entry). Change, add, and remove a source before a second invocation and assert fresh outputs; retain the single-object stdout assertion."
+      depends_on: [make-benchmark-reproducible]
       fatal_on_failure: true
     - id: preserve-mcp-index-lifetime
       description: Verify and document the current per-server search-index lifetime without adding a cross-graph cache.
-      command: "Edit tests/test_serve.py only if needed to assert repeated MCP helper calls reuse one index and preserve indexed/unindexed result equality."
-      validation: "Run /tmp/graphify-verify-310/bin/python -m pytest -q tests/test_serve.py and /tmp/graphify-verify-314/bin/python -m pytest -q tests/test_serve.py."
+      command: "Edit tests/test_serve.py only if needed to assert the fixture's repeated queries reuse one index for one loaded graph, then use a second graph with different labels and a fresh isolated index."
+      validation: "Require indexed and unindexed result equality for all fixture queries and prove the second graph's results/index contain no first-graph labels. Run tests/test_serve.py in both Python environments."
       depends_on: []
       fatal_on_failure: false
     - id: full-compatibility-verification
@@ -86,5 +104,5 @@ plan:
       fatal_on_failure: true
 
 review_gate:
-  - "Controller requested read-only measurement and a plan, then a stop for controller review. No implementation or output generation is authorized by this file."
+  - "The verifier requested the reproducible fixture/command and compatibility/invalidation gates above. The controller directs this revised -35 plan to proceed to implementation after this revision is committed; no second verifier read is required."
   - "The measured MCP cache already exists in graphify.serve.serve; proposed implementation is limited to grouped root-detection reuse unless the controller requests more."
