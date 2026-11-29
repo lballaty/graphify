@@ -40,6 +40,24 @@ def _identity_path(root: Path, resolved: Path, original: str | Path) -> str:
         return str(original)
 
 
+def validate_semantic_payload(payload: object) -> None:
+    """Validate the semantic fragment shape consumed by Graphify's merge stage."""
+    fragments = payload if isinstance(payload, list) else [payload]
+    if not fragments:
+        raise ValueError("Semantic result list must contain at least one fragment")
+    if not all(isinstance(fragment, dict) for fragment in fragments):
+        raise ValueError("Semantic result must be an object or a list of objects")
+    for index, fragment in enumerate(fragments, start=1):
+        for field in ("nodes", "edges", "hyperedges"):
+            values = fragment.get(field)
+            if not isinstance(values, list) or not all(isinstance(value, dict) for value in values):
+                raise ValueError(f"Semantic result fragment {index}: {field} must be a list of objects")
+        for field in ("input_tokens", "output_tokens"):
+            value = fragment.get(field)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise ValueError(f"Semantic result fragment {index}: {field} must be a non-negative integer")
+
+
 def _atomic_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -124,11 +142,22 @@ def build_manifest(root: str | Path, profile: str, prompts: list[dict], detectio
             except (OSError, ValueError) as exc:
                 raise ValueError(f"Cannot bind source inventory item {source!r}: {exc}") from exc
             inventory.append({"category": category, "path": _identity_path(root_path, resolved, source), "sha256": digest})
+    for sidecar in detection.get("office_sidecars", []):
+        source = sidecar["source_path"]
+        path = Path(source)
+        if not path.is_absolute():
+            path = root_path / path
+        try:
+            resolved = path.resolve(strict=True)
+            digest = _file_digest(resolved)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Cannot bind original Office input {source!r}: {exc}") from exc
+        inventory.append({"category": "office-original", "path": _identity_path(root_path, resolved, source), "sha256": digest})
     stable = {
         "profile": profile,
         "inventory": inventory,
         "chunks": chunks,
-        "rejected": detection.get("warning", ""),
+        "rejected": str(detection.get("warning") or ""),
         "cached_semantic_sha256": _digest(_canonical(cached_semantic or {})),
     }
     manifest_id = _digest(_canonical(stable))
@@ -183,13 +212,12 @@ def profile_status(root: str | Path, profile: str) -> dict:
         else:
             try:
                 payload = json.loads(raw)
-                if not isinstance(payload, (dict, list)) or (isinstance(payload, list) and not all(isinstance(v, dict) for v in payload)):
-                    raise ValueError("result must be a JSON object or list of objects")
+                validate_semantic_payload(payload)
             except (json.JSONDecodeError, ValueError):
                 invalid.append(ordinal)
             else:
                 valid.append(ordinal)
-    rejected = [line for line in manifest.get("rejected", "").splitlines() if line.startswith("Workload skip:")]
+    rejected = [line for line in str(manifest.get("rejected") or "").splitlines() if line.startswith("Workload skip:")]
     attempts = [a for a in ledger["attempts"] if a["manifest_id"] == manifest["manifest_id"]]
     attempts_by_chunk = {ordinal: [a for a in attempts if str(a["chunk_num"]) == ordinal] for ordinal in expected}
     exhausted = [ordinal for ordinal, rows in attempts_by_chunk.items() if len(rows) >= MAX_ATTEMPTS and ordinal not in valid]
@@ -200,7 +228,8 @@ def profile_status(root: str | Path, profile: str) -> dict:
         for state, ordinals in (("missing", missing), ("invalid", invalid), ("stale", stale))
         for ordinal in ordinals
     ]
-    pending = [ordinal for ordinal in missing if ordinal not in exhausted and not any(a.get("live") for a in attempts_by_chunk[ordinal])]
+    dispatch_candidates = list(dict.fromkeys([*missing, *stale]))
+    pending = [ordinal for ordinal in dispatch_candidates if ordinal not in exhausted and not any(a.get("live") for a in attempts_by_chunk[ordinal])]
     return {
         "profile": profile,
         "manifest_id": manifest["manifest_id"],
@@ -211,6 +240,7 @@ def profile_status(root: str | Path, profile: str) -> dict:
         "valid": valid,
         "missing": missing,
         "invalid": invalid,
+        "recovery_required": list(invalid),
         "stale": stale,
         "duplicate": duplicate,
         "rejected": rejected,
@@ -227,7 +257,7 @@ def reserve_attempt(root: str | Path, profile: str, chunk_num: int, *, worker_id
     """Persist an attempt and reserve a root-wide worker slot before dispatch."""
     root_path = Path(root).resolve()
     manifest = _load_manifest(root_path, profile)
-    if "Workload skip:" in manifest.get("rejected", ""):
+    if "Workload skip:" in str(manifest.get("rejected") or ""):
         raise ValueError("Profile contains workload-rejected inputs; dispatch is blocked")
     chunk = next((c for c in manifest["chunks"] if c["ordinal"] == chunk_num), None)
     if chunk is None:
@@ -313,9 +343,11 @@ def accept_result(root: str | Path, profile: str, attempt_id: str, result_path: 
         except ValueError as exc:
             raise ValueError("Attempt staging result resolves outside the target root") from exc
         raw = staging.read_bytes()
-        payload = json.loads(raw)
-        if not isinstance(payload, (dict, list)) or (isinstance(payload, list) and not all(isinstance(v, dict) for v in payload)):
-            raise ValueError("Semantic result must be a JSON object or list of JSON objects")
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Semantic result is not valid JSON: {exc}") from exc
+        validate_semantic_payload(payload)
         result_dir = root_path / "graphify-out" / profile / ".graphify-state" / "semantic-results"
         try:
             result_dir.resolve().relative_to(root_path)

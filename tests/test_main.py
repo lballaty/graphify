@@ -860,6 +860,34 @@ def test_main_profile_status_prints_one_json_object_without_writing(tmp_path, mo
     assert before == after
 
 
+def test_finalize_cli_names_first_run_partial_recovery_and_missing_chunks(tmp_path, monkeypatch, capsys):
+    from graphify.multimodal import prepare_profile_run
+    from graphify.orchestration import accept_result, reserve_attempt, worker_terminated
+
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({"profiles": {"docs": {"includes": ["docs/**", "notes/**"], "excludes": [], "purpose": "Docs"}}}))
+    for name in ("docs", "notes"):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / f"{name}.md").write_text(f"{name} content\n")
+    prepare_profile_run(tmp_path, profile="docs", chunk_size=1)
+    attempt = reserve_attempt(tmp_path, "docs", 1, worker_id="cli-partial")
+    staged = Path(attempt["staging_path"])
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_text(json.dumps({"nodes": [], "edges": [], "hyperedges": [], "input_tokens": 0, "output_tokens": 0}))
+    accept_result(tmp_path, "docs", attempt["attempt_id"])
+    worker_terminated(tmp_path, "docs", attempt["attempt_id"])
+    monkeypatch.setattr(sys, "argv", ["graphify", "finalize-profile", str(tmp_path), "--profile", "docs", "--allow-partial", "--max-failed-chunks", "1", "--no-html"])
+
+    main()
+
+    output = capsys.readouterr().out
+    assert "missing/recovery chunks: 2" in output
+    assert "Canonical graph and index unchanged" in output
+    assert "Recovery outputs written to" in output
+    assert not (tmp_path / "graphify-out/docs/graph.json").exists()
+    assert not (tmp_path / "graphify-out/index.json").exists()
+
+
 def test_main_finalize_profile_invokes_runner(monkeypatch, tmp_path):
     captured = {}
 

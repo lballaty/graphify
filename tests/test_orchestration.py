@@ -70,6 +70,27 @@ def test_manifest_and_chunk_identity_change_when_source_changes_with_same_ordina
     assert profile_status(tmp_path, "docs")["valid"] == []
 
 
+def test_stale_accepted_chunk_is_pending_and_can_be_replaced_after_source_change(tmp_path):
+    _prepared(tmp_path)
+    first = reserve_attempt(tmp_path, "docs", 1, worker_id="worker-old")
+    _stage(tmp_path, first)
+    accept_result(tmp_path, "docs", first["attempt_id"])
+    worker_terminated(tmp_path, "docs", first["attempt_id"])
+    (tmp_path / "docs/guide.md").write_text("guide v2\n")
+    prepare_profile_run(tmp_path, profile="docs", chunk_size=1)
+
+    status = profile_status(tmp_path, "docs")
+    assert status["stale"] == ["1"]
+    assert status["pending"] == ["1"]
+    second = reserve_attempt(tmp_path, "docs", 1, worker_id="worker-new")
+    _stage(tmp_path, second)
+    accept_result(tmp_path, "docs", second["attempt_id"])
+    worker_terminated(tmp_path, "docs", second["attempt_id"])
+    assert profile_status(tmp_path, "docs")["valid"] == ["1"]
+    finalize_profile_run(tmp_path, profile="docs", write_html=False)
+    assert (tmp_path / "graphify-out/docs/graph.json").is_file()
+
+
 def test_status_is_read_only_and_reports_missing_and_valid_chunks(tmp_path):
     prepared = _prepared(tmp_path, two_chunks=True)
     state_files_before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
@@ -105,10 +126,31 @@ def test_cache_only_profile_auto_finalizes_without_semantic_dispatch(tmp_path):
     assert (tmp_path / "graphify-out/docs/graph.json").is_file()
 
 
+def test_50001_word_status_dispatch_and_grouped_refresh_do_not_assume_warning_text(tmp_path):
+    from graphify.__main__ import _run_high_level
+
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({"profiles": {"docs": {"kind": "docs", "includes": ["docs/**"], "excludes": [], "purpose": "Docs"}}}))
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "long.md").write_text("word " * 50_001)
+    prepared = prepare_profile_run(tmp_path, profile="docs")
+    assert prepared["metadata"]["semantic_chunks"] == 1
+    manifest = json.loads((tmp_path / "graphify-out/docs/.graphify-state/manifest-identity.json").read_text())
+    assert manifest["rejected"] == ""
+    status = profile_status(tmp_path, "docs")
+    assert status["rejected"] == []
+    attempt = reserve_attempt(tmp_path, "docs", 1, worker_id="large-corpus")
+    assert attempt["chunk_num"] == 1
+    worker_terminated(tmp_path, "docs", attempt["attempt_id"], failure_reason="test cleanup")
+    assert _run_high_level(tmp_path, run_type="docs", write_html=False) is True
+    assert profile_status(tmp_path, "docs")["expected"] == ["1"]
+
+
 def test_one_chunk_payload_with_two_objects_cannot_hide_missing_chunk(tmp_path):
     _prepared(tmp_path, two_chunks=True)
     attempt = reserve_attempt(tmp_path, "docs", 1, worker_id="worker")
-    _stage(tmp_path, attempt, [{"nodes": []}, {"nodes": []}])
+    fragment = {"nodes": [], "edges": [], "hyperedges": [], "input_tokens": 0, "output_tokens": 0}
+    _stage(tmp_path, attempt, [fragment, fragment])
     accept_result(tmp_path, "docs", attempt["attempt_id"])
     with pytest.raises(ValueError, match=r"missing=\['2'\]"):
         finalize_profile_run(tmp_path, profile="docs", write_html=False)
@@ -169,7 +211,24 @@ def test_partial_recovery_keeps_prior_complete_graph_report_and_index(tmp_path):
     accept_result(tmp_path, "docs", attempt["attempt_id"])
     result = finalize_profile_run(tmp_path, profile="docs", allow_partial=True, max_failed_chunks=1, write_html=False)
     assert result["partial_preserved"] is True
+    assert result["partial_recovery_dir"].is_dir()
     assert {path: (tmp_path / path).read_bytes() for path in preserved} == preserved
+
+
+def test_first_run_partial_recovery_never_publishes_canonical_graph_or_index(tmp_path):
+    _prepared(tmp_path, two_chunks=True)
+    attempt = reserve_attempt(tmp_path, "docs", 1, worker_id="partial-first-run")
+    _stage(tmp_path, attempt)
+    accept_result(tmp_path, "docs", attempt["attempt_id"])
+    worker_terminated(tmp_path, "docs", attempt["attempt_id"])
+
+    result = finalize_profile_run(tmp_path, profile="docs", allow_partial=True, max_failed_chunks=1, write_html=False)
+
+    assert result["missing_chunks"][0]["chunk"] == "2"
+    assert (result["partial_recovery_dir"] / "partial-recovery.json").is_file()
+    assert (result["partial_recovery_dir"] / "RECOVERY.md").is_file()
+    assert not (tmp_path / "graphify-out/docs/graph.json").exists()
+    assert not (tmp_path / "graphify-out/index.json").exists()
 
 
 def test_cap_one_keeps_timed_out_live_worker_slot_across_restart_and_attempt_budget(tmp_path):
@@ -212,6 +271,47 @@ def test_acceptance_is_atomic_and_duplicate_does_not_replace_accepted_result(tmp
         accept_result(tmp_path, "docs", first["attempt_id"])
     assert accepted.read_bytes() == original_bytes
     assert profile_status(tmp_path, "docs")["valid"] == ["1"]
+
+
+def test_invalid_semantic_shape_is_rejected_then_valid_retry_is_accepted(tmp_path):
+    _prepared(tmp_path)
+    invalid = reserve_attempt(tmp_path, "docs", 1, worker_id="bad-worker")
+    _stage(tmp_path, invalid, {"nodes": None, "edges": [], "hyperedges": []})
+    with pytest.raises(ValueError, match="nodes must be a list"):
+        accept_result(tmp_path, "docs", invalid["attempt_id"])
+    worker_terminated(tmp_path, "docs", invalid["attempt_id"], failure_reason="invalid nodes field")
+    assert profile_status(tmp_path, "docs")["valid"] == []
+    valid = reserve_attempt(tmp_path, "docs", 1, worker_id="good-worker")
+    _stage(tmp_path, valid)
+    accept_result(tmp_path, "docs", valid["attempt_id"])
+    worker_terminated(tmp_path, "docs", valid["attempt_id"])
+    assert profile_status(tmp_path, "docs")["complete"] is True
+
+
+def test_invalid_accepted_payload_is_recovery_required_not_completed(tmp_path):
+    import hashlib
+    from graphify.orchestration import profile_paths
+
+    _prepared(tmp_path)
+    attempt = reserve_attempt(tmp_path, "docs", 1, worker_id="valid-worker")
+    _stage(tmp_path, attempt)
+    accept_result(tmp_path, "docs", attempt["attempt_id"])
+    worker_terminated(tmp_path, "docs", attempt["attempt_id"])
+    result_path = tmp_path / "graphify-out/docs/.graphify-state/semantic-results/chunk-001.json"
+    invalid = json.dumps({"nodes": None, "edges": [], "hyperedges": []}).encode()
+    result_path.write_bytes(invalid)
+    accepted_path = profile_paths(tmp_path, "docs")[1]
+    accepted = json.loads(accepted_path.read_text())
+    accepted["results"]["1"]["payload_sha256"] = hashlib.sha256(invalid).hexdigest()
+    accepted_path.write_text(json.dumps(accepted))
+
+    status = profile_status(tmp_path, "docs")
+
+    assert status["valid"] == []
+    assert status["invalid"] == ["1"]
+    assert status["recovery_required"] == ["1"]
+    assert status["pending"] == []
+    assert status["complete"] is False
 
 
 def test_runtime_limits_and_unknown_live_worker_hold_dispatch_slot(tmp_path):

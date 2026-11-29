@@ -360,12 +360,14 @@ def convert_office_file(
         if not text.strip():
             return None
 
-        # Use a stable name derived from the original path to avoid collisions.
+        # Immutable content-addressed names keep a previous complete sidecar intact
+        # while a changed Office source is being prepared or retried.
         import hashlib
-        name_hash = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:8]
-        out_path = out_dir / f"{path.stem}_{name_hash}.md"
         content = f"<!-- converted from {path.name} -->\n\n{text}"
         encoded_size = len(content.encode("utf-8"))
+        source_hash = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:8]
+        content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+        out_path = out_dir / f"{path.stem}_{source_hash}_{content_hash}.md"
         budget.check_working_bytes(encoded_size, "Office sidecar output")
         if validate_text is not None:
             validate_text(content)
@@ -374,6 +376,41 @@ def convert_office_file(
         return out_path
     except WorkloadLimitExceeded:
         raise
+
+
+def publish_office_sidecars(detection: dict) -> dict[str, str]:
+    """Publish staged, immutable Office sidecars and return staged→published paths."""
+    import os
+    import tempfile
+
+    mapping: dict[str, str] = {}
+    for item in detection.get("office_sidecars", []):
+        staged = Path(item["staged_path"])
+        published = Path(item["published_path"])
+        if not staged.is_file():
+            raise ValueError(f"Staged Office sidecar is missing: {staged}")
+        published.parent.mkdir(parents=True, exist_ok=True)
+        content = staged.read_bytes()
+        if published.exists():
+            if published.read_bytes() != content:
+                raise ValueError(f"Content-addressed Office sidecar collision: {published}")
+        else:
+            fd, temp_name = tempfile.mkstemp(prefix=f".{published.name}.", dir=published.parent)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if published.exists():
+                    if published.read_bytes() != content:
+                        raise ValueError(f"Content-addressed Office sidecar collision: {published}")
+                else:
+                    os.replace(temp_name, published)
+            finally:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
+        mapping[str(staged)] = str(published)
+    return mapping
 
 
 def count_words(
@@ -573,6 +610,7 @@ def detect(
     *,
     follow_symlinks: bool = False,
     _workload_skips_out: list[dict[str, str]] | None = None,
+    stage_office_sidecars: bool = False,
 ) -> dict:
     # Parse every setting before walking or opening a candidate input. An invalid
     # override is a run configuration error, never a per-file skip.
@@ -588,6 +626,7 @@ def detect(
 
     skipped_sensitive: list[str] = []
     workload_warnings: list[str] = []
+    office_sidecars: list[dict[str, str]] = []
 
     def record_workload_skip(path: Path, message: object) -> None:
         rendered = str(message)
@@ -631,6 +670,9 @@ def detect(
                     all_files.append(p)
 
     converted_dir = root / "graphify-out" / "converted"
+    sidecar_stage_dir = root / "graphify-out" / ".graphify-state" / "converted-staging"
+    office_output_dir = sidecar_stage_dir if stage_office_sidecars else converted_dir
+    ignored_converted_dirs = (converted_dir, sidecar_stage_dir)
 
     for p in all_files:
         # For memory dir files, skip hidden/noise filtering
@@ -641,7 +683,7 @@ def detect(
             if p.name.startswith("."):
                 continue
             # Skip files inside our own converted/ dir (avoid re-processing sidecars)
-            if str(p).startswith(str(converted_dir)):
+            if any(str(p).startswith(str(path)) for path in ignored_converted_dirs):
                 continue
         if _is_ignored(p, root, ignore_patterns):
             continue
@@ -679,7 +721,7 @@ def detect(
                         accepted_words.append(sum(1 for _ in re.finditer(r"\S+", content)))
 
                     md_path = convert_office_file(
-                        p, converted_dir, limits=limits, budget=budget,
+                        p, office_output_dir, limits=limits, budget=budget,
                         validate_text=validate_sidecar,
                     )
                     if md_path is None:
@@ -691,6 +733,12 @@ def detect(
                         continue
                     words = accepted_words[0]
                     files[ftype].append(str(md_path))
+                    if stage_office_sidecars:
+                        office_sidecars.append({
+                            "staged_path": str(md_path),
+                            "published_path": str(converted_dir / md_path.name),
+                            "source_path": str(p),
+                        })
                     total_words += words
                     continue
 
@@ -740,6 +788,7 @@ def detect(
         "needs_graph": needs_graph,
         "warning": warning,
         "skipped_sensitive": skipped_sensitive,
+        "office_sidecars": office_sidecars,
         "graphifyignore_patterns": len(ignore_patterns),
     }
 

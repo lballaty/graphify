@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import pytest
 
 from graphify.multimodal import finalize_profile_run, prepare_profile_run
@@ -157,6 +158,61 @@ def test_out_of_profile_workload_rejection_does_not_block_complete_refresh(tmp_p
     result = finalize_profile_run(tmp_path, profile="docs", write_html=False)
     assert result["profile_name"] == "docs"
     assert (tmp_path / "graphify-out" / "docs" / "graph.json").exists()
+
+
+def test_office_sidecar_stays_immutable_through_incomplete_refresh_and_retry_exhaustion(tmp_path):
+    pytest.importorskip("docx")
+    from docx import Document
+    from graphify.orchestration import profile_status, reserve_attempt, worker_terminated
+
+    (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
+        "profiles": {"docs": {"includes": ["docs/**"], "excludes": [], "purpose": "Docs"}}
+    }))
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    source = docs / "report.docx"
+    document = Document()
+    document.add_paragraph("old approved document")
+    document.save(source)
+
+    first_prepared = prepare_profile_run(tmp_path, profile="docs")
+    first_detection = json.loads(first_prepared["detection_path"].read_text())
+    first_sidecar = first_detection["office_sidecars"][0]
+    staged_first = Path(first_sidecar["staged_path"])
+    published_first = Path(first_sidecar["published_path"])
+    assert staged_first.is_file()
+    assert not published_first.exists()
+    _accept_result(tmp_path, {"nodes": [], "edges": [], "hyperedges": [], "input_tokens": 0, "output_tokens": 0})
+    finalize_profile_run(tmp_path, profile="docs", write_html=False)
+    old_sidecar_bytes = published_first.read_bytes()
+    old_graph_bytes = (tmp_path / "graphify-out/docs/graph.json").read_bytes()
+    old_index_bytes = (tmp_path / "graphify-out/index.json").read_bytes()
+
+    changed = Document()
+    changed.add_paragraph("new edited document content")
+    changed.save(source)
+    second_prepared = prepare_profile_run(tmp_path, profile="docs")
+    second_detection = json.loads(second_prepared["detection_path"].read_text())
+    second_sidecar = second_detection["office_sidecars"][0]
+    assert second_sidecar["staged_path"] != first_sidecar["staged_path"]
+    assert Path(second_sidecar["staged_path"]).is_file()
+    assert published_first.read_bytes() == old_sidecar_bytes
+    assert profile_status(tmp_path, "docs")["pending"] == ["1"]
+    assert profile_status(tmp_path, "docs")["stale"] == ["1"]
+
+    timed_out = reserve_attempt(tmp_path, "docs", 1, worker_id="office-timeout", now=100, runtime_timeout=10)
+    with pytest.raises(ValueError, match="prior attempt.*still live"):
+        reserve_attempt(tmp_path, "docs", 1, worker_id="blocked-retry", now=111)
+    worker_terminated(tmp_path, "docs", timed_out["attempt_id"], now=112)
+    retry = reserve_attempt(tmp_path, "docs", 1, worker_id="office-retry", now=113)
+    worker_terminated(tmp_path, "docs", retry["attempt_id"], now=114, failure_reason="retry exhausted")
+    status = profile_status(tmp_path, "docs")
+    assert status["exhausted"] == ["1"]
+    assert status["pending"] == []
+    assert published_first.read_bytes() == old_sidecar_bytes
+    assert (tmp_path / "graphify-out/docs/graph.json").read_bytes() == old_graph_bytes
+    assert (tmp_path / "graphify-out/index.json").read_bytes() == old_index_bytes
+    assert not Path(second_sidecar["published_path"]).exists()
 
 
 def test_finalize_profile_run_accepts_chunk_result_list(tmp_path):

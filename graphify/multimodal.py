@@ -48,6 +48,7 @@ def prepare_profile_run(
         root_path,
         profile=profile,
         follow_symlinks=follow_symlinks,
+        stage_office_sidecars=True,
         detection_snapshot=detection_snapshot,
     )
     detection = prepared["detection"]
@@ -224,23 +225,63 @@ def finalize_profile_run(
         root=root_path,
     )
     output_dir = Path(metadata["output_dir"])
-    if failed_chunks and allow_partial and (output_dir / "graph.json").is_file():
-        # Recovery data is retained for inspection, while the last complete graph
-        # and its registered sidecars/index remain the published profile output.
+    if failed_chunks and allow_partial:
+        # Partial artifacts are always isolated and never registered as the canonical graph.
         (state_dir / "semantic-partial.json").write_text(json.dumps(semantic, indent=2) + "\n", encoding="utf-8")
-        prior_graph = json.loads((output_dir / "graph.json").read_text(encoding="utf-8"))
+        recovery_dir = output_dir / "partial-recovery" / metadata["manifest_id"][:16]
+        extraction = finalize_profile_extraction(ast, semantic)
+        outputs = build_graph_outputs(
+            extraction,
+            detection,
+            root=root_path,
+            output_dir=recovery_dir,
+            write_html=write_html,
+            write_graphml=write_graphml,
+        )
+        save_run_metadata(detection, extraction, root=root_path, output_dir=recovery_dir)
+        missing_chunks = [issue for issue in current["issues"]]
+        recovery_record = {
+            "partial": True,
+            "manifest_id": metadata["manifest_id"],
+            "expected_chunks": expected_chunks,
+            "completed_chunks": completed_chunks,
+            "missing_chunks": missing_chunks,
+            "canonical_outputs_published": False,
+        }
+        (recovery_dir / "partial-recovery.json").write_text(json.dumps(recovery_record, indent=2) + "\n", encoding="utf-8")
+        (recovery_dir / "RECOVERY.md").write_text(
+            "# Partial Graphify Recovery\n\n"
+            "This output is an explicit partial recovery artifact. It is not registered as the canonical graph.\n\n"
+            f"Missing, invalid, or stale chunks: {', '.join(item['chunk'] for item in missing_chunks) or 'none'}\n",
+            encoding="utf-8",
+        )
         return {
-            "output_dir": output_dir,
+            "output_dir": recovery_dir,
+            "partial_recovery_dir": recovery_dir,
+            "missing_chunks": missing_chunks,
             "profile_name": metadata["profile_name"],
-            "graph_nodes": len(prior_graph.get("nodes", [])),
-            "graph_edges": len(prior_graph.get("edges", [])),
-            "communities": 0,
-            "html_written": False,
+            "graph_nodes": outputs["graph"].number_of_nodes(),
+            "graph_edges": outputs["graph"].number_of_edges(),
+            "communities": len(outputs["communities"]),
+            "html_written": outputs["html_written"],
             "expected_chunks": expected_chunks,
             "completed_chunks": completed_chunks,
             "failed_chunks": failed_chunks,
-            "partial_preserved": True,
+            "partial_preserved": (output_dir / "graph.json").is_file(),
         }
+    from graphify.detect import publish_office_sidecars
+
+    sidecar_paths = publish_office_sidecars(detection)
+    detection = dict(detection)
+    detection["files"] = {
+        kind: [sidecar_paths.get(path, path) for path in paths]
+        for kind, paths in detection.get("files", {}).items()
+    }
+    for collection in ("nodes", "edges", "hyperedges"):
+        for item in semantic.get(collection, []):
+            source_file = item.get("source_file")
+            if source_file in sidecar_paths:
+                item["source_file"] = sidecar_paths[source_file]
     extraction = finalize_profile_extraction(ast, semantic)
     outputs = build_graph_outputs(
         extraction,

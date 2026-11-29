@@ -755,6 +755,7 @@ def _run_high_level(
     detection_snapshot = create_profile_detection_snapshot(
         root_path,
         follow_symlinks=follow_symlinks,
+        stage_office_sidecars=True,
     )
     docs_ok = True
     for profile in docs_profiles:
@@ -779,6 +780,16 @@ def _run_high_level(
             )
             if not finalized:
                 docs_ok = False
+                continue
+            if finalized.get("partial_recovery_dir"):
+                missing = finalized.get("missing_chunks", [])
+                summary = ", ".join(
+                    f"{item['chunk']} ({item['state']}, {item['chunk_id'][:12]})" for item in missing
+                ) or "none"
+                print(
+                    f"Partial recovery for profile {finalized['profile_name']}; missing/recovery chunks: {summary}. "
+                    f"Canonical graph and index unchanged. Recovery: {finalized['partial_recovery_dir']}"
+                )
                 continue
             print(
                 f"Finalized profile {finalized['profile_name']} -> {finalized['graph_nodes']} nodes, "
@@ -825,7 +836,7 @@ def main() -> None:
         print("    --chunk-size N         semantic chunk size for multimodal profiles (default 22)")
         print("    --deep-mode            render deep semantic extraction prompts")
         print("    --semantic PATH        optional per-profile accepted result directory root")
-        print("    --allow-partial        explicit recovery for missing semantic chunks")
+        print("    --allow-partial        write a separate, unregistered partial recovery graph")
         print("    --max-failed-chunks N  maximum missing semantic chunks allowed with --allow-partial")
         print("  update <code|docs|all> [path]  alias for `graphify run ...`")
         print("  prepare-profile [path]  prepare a multimodal profile-scoped run and write semantic prompt artifacts")
@@ -835,7 +846,7 @@ def main() -> None:
         print("    --profile NAME        required named profile to finalize")
         print("    --semantic PATH       optional canonical accepted-result directory")
         print("                         defaults to graphify-out/<profile>/.graphify-state/semantic-results/")
-        print("    --allow-partial       explicit recovery; preserves an existing complete graph")
+        print("    --allow-partial       write a separate, unregistered partial recovery graph")
         print("    --max-failed-chunks N maximum missing chunk results allowed with --allow-partial")
         print("    --graphml             also export graph.graphml")
         print("    --no-html             skip graph.html generation")
@@ -1467,16 +1478,24 @@ def main() -> None:
             allow_partial=allow_partial,
             max_failed_chunks=max_failed_chunks,
         )
-        print(
-            f"Finalized profile {result['profile_name']} -> {result['graph_nodes']} nodes, "
-            f"{result['graph_edges']} edges, {result['communities']} communities"
-        )
-        if result["expected_chunks"]:
+        if result.get("partial_recovery_dir"):
+            missing = result.get("missing_chunks", [])
+            summary = ", ".join(
+                f"{item['chunk']} ({item['state']}, {item['chunk_id'][:12]})" for item in missing
+            ) or "none"
+            print(f"Partial recovery prepared for profile {result['profile_name']}; missing/recovery chunks: {summary}.")
+            print(f"Canonical graph and index unchanged. Recovery outputs written to {result['partial_recovery_dir']}")
+        else:
             print(
-                f"Semantic chunks: {result['completed_chunks']} completed / "
-                f"{result['expected_chunks']} expected ({result['failed_chunks']} missing)"
+                f"Finalized profile {result['profile_name']} -> {result['graph_nodes']} nodes, "
+                f"{result['graph_edges']} edges, {result['communities']} communities"
             )
-        print(f"Outputs written to {result['output_dir']}")
+            if result["expected_chunks"]:
+                print(
+                    f"Semantic chunks: {result['completed_chunks']} completed / "
+                    f"{result['expected_chunks']} expected ({result['failed_chunks']} missing)"
+                )
+            print(f"Outputs written to {result['output_dir']}")
     elif cmd == "query":
         if len(sys.argv) < 3:
             print("Usage: graphify query \"<question>\" [--dfs] [--budget N] [--graph path]", file=sys.stderr)

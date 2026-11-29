@@ -2,6 +2,11 @@
 
 Full release notes with details on each version: [GitHub Releases](https://github.com/safishamsi/graphify/releases)
 
+## 0.3.37
+
+- Fix: Resume stale chunks after source changes, tolerate absent manifest warnings, and validate semantic field types before accepting results.
+- Fix: Keep partial recovery outputs unregistered on first and subsequent builds; stage Office conversions separately and retain prior published sidecars until complete publication.
+
 ## 0.3.36
 
 - Add: Bind multimodal semantic results to source and prompt manifests, accept worker attempts atomically, expose read-only profile status, and enforce restart-safe timeout, retry, and concurrency limits.

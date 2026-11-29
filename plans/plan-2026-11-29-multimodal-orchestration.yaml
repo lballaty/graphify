@@ -127,16 +127,16 @@ plan:
 
 review_gate:
   - "Controller accepted revision 3 (commit 956c749; VERIFY -36c) and authorized the repository implementation in gfc-2026-11-29-orchestration-build-go."
-  - "Implementation is ready for verifier review after the 0.3.36 commit; no shared install was performed."
+  - "VERIFY -37 measured five defects in commit 7d4472b; this follow-up closes those findings and awaits verifier ACCEPT. No shared install was performed."
 
 implementation_verification:
   commit: recorded in the controller handoff section
-  version: 0.3.36
+  version: 0.3.37
   tests:
-    python_3_10_10: "619 passed"
-    python_3_14_9: "619 passed"
-    focused_python_3_10_10: "58 passed"
-    focused_python_3_14_9: "58 passed"
+    python_3_10_10: "626 passed"
+    python_3_14_9: "626 passed"
+    focused_python_3_10_10: "133 passed"
+    focused_python_3_14_9: "133 passed"
   diff_check: passed
   accepted_items:
     - "Manifest and per-chunk identities bind exact prompts, selected source inventory, and source bytes; changed sources invalidate old attempts even when chunk ordinals recur."
@@ -147,3 +147,9 @@ implementation_verification:
     - "Durable root-wide attempt ledger enforces two attempts per manifest/chunk, 600-second maximum task deadline, maximum four live workers per target root, shorter runtime limits, and slot retention until confirmed termination."
     - "Fake-clock restart tests cover cap one, timeout with a surviving worker, pending retry and second chunk, late output rejection, attempt exhaustion, runtime limits, and workload-rejected inputs."
     - "Network-denial fixture covers test_main.py, test_multimodal.py, and test_orchestration.py; Claude and Codex skill workflows updated."
+  verify_37_defects_closed:
+    - "Normalize null/absent manifest warnings; test status, dispatch, and grouped refresh at 50,001 words."
+    - "Report stale old-manifest chunks as pending and prove replacement results can finalize; keep invalid accepted payloads separately recovery-required."
+    - "Validate semantic nodes/edges/hyperedges lists and token types before acceptance; malformed payloads do not get promoted."
+    - "Write partial outputs only beneath a marked, unregistered recovery directory, including on first build; CLI names missing chunk IDs and recovery path."
+    - "Use immutable staged, content-addressed Office sidecars and publish only when the current run is complete; retain the previous sidecar across incomplete work and retry exhaustion."

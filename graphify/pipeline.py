@@ -50,6 +50,7 @@ def detect_for_profile(
     profile: str | None = None,
     follow_symlinks: bool = False,
     detection_snapshot: dict | None = None,
+    stage_office_sidecars: bool = False,
 ) -> dict:
     """Run Graphify detection, optionally filtered through a saved named profile."""
     from graphify.index import validate_graph_output_name
@@ -60,6 +61,7 @@ def detect_for_profile(
         detection_snapshot = create_profile_detection_snapshot(
             root_path,
             follow_symlinks=follow_symlinks,
+            stage_office_sidecars=stage_office_sidecars,
         )
     elif (
         detection_snapshot.get("root") != root_path
@@ -105,17 +107,20 @@ def create_profile_detection_snapshot(
     root: str | Path,
     *,
     follow_symlinks: bool = False,
+    stage_office_sidecars: bool = False,
 ) -> dict:
     """Detect a canonical root once for reuse across one grouped profile run."""
     from graphify.detect import detect
 
     root_path = Path(root).resolve()
     workload_skips: list[dict[str, str]] = []
-    detection = detect(
-        root_path,
-        follow_symlinks=follow_symlinks,
-        _workload_skips_out=workload_skips,
-    )
+    detect_kwargs = {
+        "follow_symlinks": follow_symlinks,
+        "_workload_skips_out": workload_skips,
+    }
+    if stage_office_sidecars:
+        detect_kwargs["stage_office_sidecars"] = True
+    detection = detect(root_path, **detect_kwargs)
     return {
         "root": root_path,
         "follow_symlinks": follow_symlinks,
@@ -147,6 +152,10 @@ def filter_detection_for_profile(
     exclude_patterns = exclude_patterns or []
 
     filtered_files: dict[str, list[str]] = {}
+    sidecars_by_stage = {
+        item.get("staged_path"): item
+        for item in detection.get("office_sidecars", [])
+    }
     total_words = 0
     workload_warnings: list[str] = []
     # Root detection warnings are intentionally not copied wholesale. Preserve a
@@ -164,9 +173,10 @@ def filter_detection_for_profile(
         for raw_path in paths:
             path = Path(raw_path)
             match_path = path if path.is_absolute() else root_path / path
-            if exclude_patterns and _matches_patterns(match_path, root_path, exclude_patterns):
+            original_path = Path(sidecars_by_stage[raw_path]["source_path"]) if raw_path in sidecars_by_stage else match_path
+            if exclude_patterns and _matches_patterns(original_path, root_path, exclude_patterns):
                 continue
-            if include_patterns and not _matches_patterns(match_path, root_path, include_patterns):
+            if include_patterns and not _matches_patterns(original_path, root_path, include_patterns):
                 continue
             try:
                 words = 0 if file_type in {"image", "video"} else count_words(match_path)
@@ -201,6 +211,10 @@ def filter_detection_for_profile(
         "needs_graph": needs_graph,
         "warning": warning,
         "skipped_sensitive": [],
+        "office_sidecars": [
+            item for item in detection.get("office_sidecars", [])
+            if item.get("staged_path") in {path for paths in filtered_files.values() for path in paths}
+        ],
         "graphifyignore_patterns": detection.get("graphifyignore_patterns", 0),
     }
 
