@@ -145,8 +145,17 @@ def test_real_ytdlp_native_downloader_routes_extraction_and_saves_local_hls_byte
         ),
         "/page": (200, {"Content-Type": "text/plain"}, b"fixture page"),
         "/followup": (200, {"Content-Type": "application/json"}, b'{"ok": true}'),
-        "/manifest.m3u8": (200, {"Content-Type": "application/vnd.apple.mpegurl"}, b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n"),
-        "/segment.ts": (200, {"Content-Type": "video/mp2t"}, b"local segment"),
+        "/manifest.m3u8": (
+            302,
+            {"Location": f"http://cdn.test:{port}/redirected/manifest.m3u8"},
+            b"",
+        ),
+        "/redirected/manifest.m3u8": (
+            200,
+            {"Content-Type": "application/vnd.apple.mpegurl"},
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n",
+        ),
+        "/redirected/segment.ts": (200, {"Content-Type": "video/mp2t"}, b"local segment"),
     })
 
     class LocalFixtureIE(InfoExtractor):
@@ -189,12 +198,14 @@ def test_real_ytdlp_native_downloader_routes_extraction_and_saves_local_hls_byte
         assert [(host, request_port) for host, request_port in lookups] == [
             ("public.test", port), ("public.test", port),
             ("api.test", port), ("cdn.test", port), ("cdn.test", port),
+            ("cdn.test", port),
         ]
         assert [(host, request_port) for host, request_port in connections] == [
             ("127.0.0.1", port)
-        ] * 5
+        ] * 6
         assert [path for path, _host, _cookie in seen] == [
-            "/extract", "/page", "/followup", "/manifest.m3u8", "/segment.ts",
+            "/extract", "/page", "/followup", "/manifest.m3u8",
+            "/redirected/manifest.m3u8", "/redirected/segment.ts",
         ]
         assert seen[1] == ("/page", f"public.test:{port}", "session=ok")
     finally:
@@ -235,6 +246,38 @@ def test_pinned_ytdlp_rejects_automatically_selected_external_downloader_before_
         with pytest.raises(RequestError, match="no external or automatic fallback"):
             ydl.dl("fixture.m4a", info)
     assert lookups == []
+
+
+def test_pinned_ytdlp_rejects_rtmp_helper_before_launch_or_network(monkeypatch, tmp_path):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from graphify import security
+    from graphify.transcribe import _build_pinned_youtube_dl
+    from yt_dlp.downloader import RtmpFD
+    from yt_dlp.networking.exceptions import RequestError
+
+    lookups = []
+    helper_launches = []
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args: lookups.append(args) or [])
+    monkeypatch.setattr(
+        RtmpFD,
+        "real_download",
+        lambda *_args, **_kwargs: helper_launches.append(True) or True,
+    )
+    downloader_class = _build_pinned_youtube_dl(yt_dlp)
+    output = tmp_path / "rtmp.m4a"
+    with downloader_class({"quiet": True}) as ydl:
+        info = {
+            "id": "fixture",
+            "url": "rtmp://public.test/media",
+            "protocol": "rtmp",
+            "ext": "m4a",
+        }
+        with pytest.raises(RequestError, match="unreviewed yt-dlp downloader rtmp"):
+            ydl.dl(str(output), info)
+
+    assert helper_launches == []
+    assert lookups == []
+    assert not output.exists()
 
 
 def test_pinned_ytdlp_rejects_unsupported_hls_auto_fallback_before_launch(monkeypatch):
