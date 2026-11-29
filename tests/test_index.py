@@ -112,6 +112,8 @@ def test_register_graph_output_writes_usage_readme(tmp_path):
     assert "Open a profile's `graph.html` in a web browser" in readme
     assert "Interactive viewer: `graphify-out/core/graph.html`" in readme
     assert "GraphML (optional): `graphify-out/core/graph.graphml`" in readme
+    assert "When tracing a documented use case into its implementation" in readme
+    assert "profiles by their `kind` and `purpose`" in readme
     assert "`core` [code]: Runtime architecture" in readme
 
 

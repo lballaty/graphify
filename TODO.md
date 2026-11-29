@@ -105,7 +105,7 @@
 - [x] Reconcile the remaining viewer workflow details
   - keep `graph.graphml` optional
   - verify current target-repo usage docs explain how to open and use `graph.html`
-- Improve cross-profile assistant guidance
+- [x] Improve cross-profile assistant guidance
   - help assistants combine docs profiles with code profiles when tracing use cases from documentation into implementation
   - consider adding related-profile hints in `index.json` or saved profile metadata
 - Keep repo-local usage instructions current
