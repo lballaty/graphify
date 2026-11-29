@@ -181,6 +181,8 @@ verifier_34b_follow_up:
   regression_fixture: "tests/test_discover.py::test_discover_profiles_exposes_nested_monorepo_areas"
   verification:
     python_3_14_focused: "35/35 discovery and CLI tests passed."
-    python_3_14_full: "580 passed, 13 skipped, 4 failed because optional python-docx/pypdf dependencies are absent from the active environment; failures are confined to workload/parser tests."
-    python_3_10: "Not run: system Python 3.10 has neither pytest nor pip installed."
+    python_3_10_full: "597 passed on Python 3.10.10."
+    python_3_14_full: "597 passed on Python 3.14.9."
+    restored_test_envs: "Recreated external per-version environments using the CI extras plus office and video: .[mcp,pdf,watch,office,video] and pytest. Python 3.10 used cryptography 44.0.3 because its available x86_64 interpreter has no compatible wheel for the current cryptography release on this arm64 host."
+    initial_global_env_attempt: "The incomplete global environments lacked pytest on Python 3.10 and python-docx/pypdf on Python 3.14; those attempts are superseded by the passing isolated-environment runs above."
   rollout: "Pipx reinstall and shared-skill rollout remain deferred until verifier -34c accepts this follow-up."
