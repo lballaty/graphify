@@ -338,6 +338,28 @@ Works with any mix of file types:
 | Video / Audio | `.mp4 .mov .mkv .webm .avi .m4v .mp3 .wav .m4a .ogg` | Transcribed locally with faster-whisper, transcript fed into Claude extraction (requires `pip install graphifyy[video]`) |
 | YouTube / URLs | any video URL | Audio downloaded via yt-dlp, then same Whisper pipeline (requires `pip install graphifyy[video]`) |
 
+### Per-input workload limits
+
+Graphify checks supported input sizes and parser output before adding files to detection results, semantic caches, prompts, or image-provider handoff. A rejected input is skipped as a whole with an actionable warning; batch processing continues with the next input. Invalid limit settings stop the run before inputs are processed. Office conversions and transcripts are published atomically, so a failed conversion or forced transcript refresh leaves the previous complete output in place. These checks do not change graph, report, index, or profile output schemas.
+
+| Work | Default | Override | Enforcement |
+|------|---------|----------|-------------|
+| General detected input size | 100 MiB per input | `GRAPHIFY_MAX_INPUT_BYTES` | Before file classification that reads content and before counting/parsing |
+| Local audio/video input size | 1 GiB per input | `GRAPHIFY_MAX_LOCAL_MEDIA_BYTES` | Before duration probing or transcription |
+| URL audio download size | 1 GiB per downloaded file | Existing `GRAPHIFY_MAX_VIDEO_BYTES` | yt-dlp download cap; existing 30-second socket timeout is unchanged |
+| PDF pages | 500 per file | `GRAPHIFY_MAX_PDF_PAGES` | Before text extraction |
+| DOCX ZIP expansion | 256 MiB per file | `GRAPHIFY_MAX_OFFICE_UNCOMPRESSED_BYTES` | ZIP member sizes checked before python-docx opens the file |
+| DOCX rendered text | 10 million characters per file | `GRAPHIFY_MAX_DOCX_CHARS` | Before each paragraph or table row is appended |
+| XLSX ZIP expansion | 512 MiB per file | `GRAPHIFY_MAX_OFFICE_UNCOMPRESSED_BYTES` | ZIP member sizes checked before openpyxl opens the file |
+| XLSX worksheets / rows / cells | 100 sheets / 100,000 rows / 1,000,000 cells per file | `GRAPHIFY_MAX_XLSX_SHEETS`, `GRAPHIFY_MAX_XLSX_ROWS`, `GRAPHIFY_MAX_XLSX_CELLS` | While opening worksheet metadata and iterating rows |
+| XLSX rendered text | 20 million characters per file | `GRAPHIFY_MAX_XLSX_CHARS` | Before each worksheet, header, or row is appended |
+| Image dimensions | 40 million pixels per image | `GRAPHIFY_MAX_IMAGE_PIXELS` | Header inspection before semantic-provider handoff; estimates decode data at 4 bytes per pixel |
+| Local media duration | 240 minutes per file | `GRAPHIFY_MAX_MEDIA_DURATION_SECONDS` | PyAV metadata probe before Whisper loads; unknown duration is rejected |
+| Processing time | 900 seconds per input | `GRAPHIFY_MAX_PROCESSING_SECONDS` | Cooperative monotonic checks at parser, row/page, download-progress, transcription-segment, and publication boundaries |
+| Accounted working data | 512 MiB per input | `GRAPHIFY_MAX_WORKING_BYTES` | Checks tracked expansion, extracted text, image decode estimate, and output data |
+
+The workload-limit overrides in this table must be positive base-10 integers. A malformed or non-positive value aborts the run before parsing or provider handoff. `GRAPHIFY_MAX_VIDEO_BYTES` retains its existing URL-download parsing and behavior. The 900-second and 512-MiB budgets are **per input, not per run**. Timeouts are cooperative: a parser, model initialization, or blocked native call cannot be forcibly interrupted in-process. Accounted working data is a conservative application-level budget, not an operating-system RSS cap. Environments needing a hard memory or wall-clock ceiling should also isolate Graphify in an OS/container resource limit.
+
 ## What you get
 
 **God nodes** - highest-degree concepts (what everything connects through)

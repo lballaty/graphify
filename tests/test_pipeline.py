@@ -164,6 +164,53 @@ def test_filter_detection_for_profile_recomputes_warning_from_filtered_totals(tm
     assert "fits in a single context window" in filtered["warning"]
 
 
+def test_profile_filter_preserves_workload_warnings_and_skips_binary_word_count(tmp_path, monkeypatch):
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"binary")
+    detection = {
+        "files": {"video": [str(media)], "document": []},
+        "warning": "Workload skip: stale input rejected",
+        "graphifyignore_patterns": 0,
+    }
+    monkeypatch.setattr(
+        "graphify.detect.count_words",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("binary media must not be word-counted")),
+    )
+    result = filter_detection_for_profile(
+        detection,
+        root=tmp_path,
+        workload_skips=[{"path": str(tmp_path / "selected.md"), "message": "selected input rejected"}],
+    )
+    assert result["files"]["video"] == [str(media)]
+    assert "Workload skip: selected input rejected" in result["warning"]
+
+
+def test_profile_filter_scopes_skips_to_includes_and_explicit_excludes(tmp_path):
+    detection = {
+        "files": {"document": []},
+        "warning": "Workload skip: root-wide summary must not be copied",
+        "graphifyignore_patterns": 0,
+    }
+    skips = [
+        {"path": str(tmp_path / "docs" / "broken.pdf"), "message": "selected rejection"},
+        {"path": str(tmp_path / "media" / "outside.png"), "message": "outside rejection"},
+        {"path": str(tmp_path / "docs" / "excluded" / "ignored.png"), "message": "excluded rejection"},
+    ]
+
+    result = filter_detection_for_profile(
+        detection,
+        root=tmp_path,
+        include_patterns=["docs/**"],
+        exclude_patterns=["docs/excluded/**"],
+        workload_skips=skips,
+    )
+
+    assert "Workload skip: selected rejection" in result["warning"]
+    assert "outside rejection" not in result["warning"]
+    assert "excluded rejection" not in result["warning"]
+    assert "root-wide summary" not in result["warning"]
+
+
 def test_detect_for_profile_filters_saved_named_profile(tmp_path):
     (tmp_path / ".graphifyprofiles.json").write_text(json.dumps({
         "profiles": {

@@ -11,7 +11,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def deny_non_loopback_connections(monkeypatch, request):
     """Keep the focused security and downloader suites offline by construction."""
-    if Path(str(request.node.fspath)).name not in {"test_security.py", "test_transcribe.py"}:
+    if Path(str(request.node.fspath)).name not in {"test_security.py", "test_transcribe.py", "test_bounded_workloads.py", "test_detect.py"}:
         return
 
     original_connect = socket.socket.connect

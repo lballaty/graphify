@@ -84,6 +84,17 @@ def test_download_size_limit_must_be_positive(monkeypatch):
         _max_video_bytes()
 
 
+def test_download_audio_validates_url_limit_before_cache_or_downloader(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHIFY_MAX_VIDEO_BYTES", "0")
+    monkeypatch.setattr(
+        "graphify.transcribe._get_yt_dlp",
+        lambda: pytest.fail("invalid URL size limit must fail before loading downloader"),
+    )
+    with pytest.raises(ValueError, match="GRAPHIFY_MAX_VIDEO_BYTES"):
+        download_audio("https://example.com/video", tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_real_ytdlp_native_downloader_routes_extraction_and_saves_local_hls_bytes(monkeypatch, tmp_path):
     yt_dlp = pytest.importorskip("yt_dlp")
     from graphify import security
@@ -473,6 +484,11 @@ def test_transcribe_uses_cache(tmp_path):
     """If transcript already exists, transcribe() returns cached path without running Whisper."""
     video = tmp_path / "lecture.mp4"
     video.write_bytes(b"fake")
+    with patch("graphify.transcribe._probe_media_duration", return_value=1.0):
+        _test_transcribe_uses_cache(video, tmp_path)
+
+
+def _test_transcribe_uses_cache(video, tmp_path):
     out_dir = tmp_path / "transcripts"
     out_dir.mkdir()
     cached = out_dir / "lecture.txt"
@@ -498,7 +514,9 @@ def test_transcribe_force_reruns(tmp_path):
     fake_model = MagicMock()
     fake_model.transcribe.return_value = ([fake_segment], fake_info)
 
-    with patch("graphify.transcribe._get_whisper", return_value=lambda *a, **kw: fake_model):
+    with patch("graphify.transcribe._probe_media_duration", return_value=1.0), patch(
+        "graphify.transcribe._get_whisper", return_value=lambda *a, **kw: fake_model
+    ):
         result = transcribe(video, output_dir=out_dir, force=True)
 
     assert result.read_text() == "New transcript segment."
@@ -509,7 +527,9 @@ def test_transcribe_missing_faster_whisper(tmp_path):
     video = tmp_path / "clip.mp4"
     video.write_bytes(b"fake")
 
-    with patch("graphify.transcribe._get_whisper", side_effect=ImportError("faster-whisper not installed")):
+    with patch("graphify.transcribe._probe_media_duration", return_value=1.0), patch(
+        "graphify.transcribe._get_whisper", side_effect=ImportError("faster-whisper not installed")
+    ):
         with pytest.raises(ImportError):
             transcribe(video, output_dir=tmp_path / "out")
 
@@ -532,7 +552,8 @@ def test_transcribe_all_uses_cache(tmp_path):
     cached = out_dir / "lecture.txt"
     cached.write_text("Cached.")
 
-    results = transcribe_all([str(video)], output_dir=out_dir)
+    with patch("graphify.transcribe._probe_media_duration", return_value=1.0):
+        results = transcribe_all([str(video)], output_dir=out_dir)
     assert len(results) == 1
     assert str(cached) in results[0]
 

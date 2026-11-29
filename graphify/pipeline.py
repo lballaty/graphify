@@ -56,7 +56,12 @@ def detect_for_profile(
     from graphify.profiles import resolve_graph_profile
 
     root_path = Path(root).resolve()
-    detection = detect(root_path, follow_symlinks=follow_symlinks)
+    workload_skips: list[dict[str, str]] = []
+    detection = detect(
+        root_path,
+        follow_symlinks=follow_symlinks,
+        _workload_skips_out=workload_skips,
+    )
 
     include_patterns: list[str] = []
     exclude_patterns: list[str] = []
@@ -76,6 +81,7 @@ def detect_for_profile(
             root=root_path,
             include_patterns=include_patterns,
             exclude_patterns=exclude_patterns,
+            workload_skips=workload_skips,
         )
 
     return {
@@ -95,6 +101,7 @@ def filter_detection_for_profile(
     root: str | Path,
     include_patterns: list[str] | None = None,
     exclude_patterns: list[str] | None = None,
+    workload_skips: list[dict[str, str]] | None = None,
 ) -> dict:
     """Filter a detect() payload down to the files included by a saved profile."""
     from graphify.detect import (
@@ -104,6 +111,7 @@ def filter_detection_for_profile(
         _matches_patterns,
         count_words,
     )
+    from graphify.workload_limits import WorkloadLimitExceeded, WorkloadProcessingError
 
     root_path = Path(root).resolve()
     include_patterns = include_patterns or []
@@ -111,6 +119,16 @@ def filter_detection_for_profile(
 
     filtered_files: dict[str, list[str]] = {}
     total_words = 0
+    workload_warnings: list[str] = []
+    # Root detection warnings are intentionally not copied wholesale. Preserve a
+    # rejection only when its original source path belongs to this profile.
+    for skip in workload_skips or []:
+        path = Path(skip["path"])
+        if exclude_patterns and _matches_patterns(path, root_path, exclude_patterns):
+            continue
+        if include_patterns and not _matches_patterns(path, root_path, include_patterns):
+            continue
+        workload_warnings.append(skip["message"])
 
     for file_type, paths in detection.get("files", {}).items():
         kept: list[str] = []
@@ -121,8 +139,13 @@ def filter_detection_for_profile(
                 continue
             if include_patterns and not _matches_patterns(match_path, root_path, include_patterns):
                 continue
+            try:
+                words = 0 if file_type in {"image", "video"} else count_words(match_path)
+            except (WorkloadLimitExceeded, WorkloadProcessingError) as exc:
+                workload_warnings.append(str(exc))
+                continue
             kept.append(raw_path)
-            total_words += count_words(match_path)
+            total_words += words
         filtered_files[file_type] = kept
 
     total_files = sum(len(paths) for paths in filtered_files.values())
@@ -139,6 +162,9 @@ def filter_detection_for_profile(
             f"Semantic extraction will be expensive (many Claude tokens). "
             f"Consider running on a subfolder, or use --no-semantic to run AST-only."
         )
+    if workload_warnings:
+        skips = "\n".join(f"Workload skip: {message}" for message in workload_warnings)
+        warning = f"{warning}\n{skips}" if warning else skips
     return {
         "files": filtered_files,
         "total_files": total_files,

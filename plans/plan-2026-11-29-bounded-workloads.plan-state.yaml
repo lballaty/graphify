@@ -1,0 +1,94 @@
+plan_file: /Users/liborballaty/LocalProjects/GitHubProjectsDocuments/graphify-fix-boundedworkloads/plans/plan-2026-11-29-bounded-workloads.yaml
+started_at: 2026-11-29T10:44:30Z
+last_updated: 2026-11-29T11:04:21Z
+integration:
+  base_branch: v3
+  merge_commit: 2d8a1d4bbe4ab05ab3aba158642e9b763a19b91c
+  transport_tree_verified: 0fd41c9df9412e96f32bc552a60ec2de93472462
+steps:
+  - id: map-real-consumers-and-baselines
+    status: succeeded
+    started_at: 2026-11-29T10:44:30Z
+    finished_at: 2026-11-29T10:48:05Z
+    troubleshoot_invocations: 0
+    tracker_reference: null
+    notes: >-
+      Mapped detect() as the point before Office conversion, word counting, cache lookup,
+      prompt construction, and semantic-provider handoff. Profile filtering repeats word
+      counting; prepare_profile_run persists detection, AST, semantic prep and prompts;
+      finalize_profile_run is called only after semantic results are available. Local
+      transcription currently checks cache before probing and writes the final transcript
+      directly. Image interpretation is handed to an external agent/provider, so Graphify
+      can inspect headers before queueing but cannot cap provider memory. Temporary PDF,
+      DOCX, XLSX, PNG, media and code fixtures established baseline text: PDF
+      'Synthetic PDF baseline'; DOCX 'Synthetic DOCX baseline' plus its two-row table;
+      XLSX 'Baseline' plus its two-row table. Detection payload keys are unchanged and
+      contained the expected 7 synthetic files (including two Office sidecars), 61 words,
+      and all five file-type keys. Profile preparation, semantic-prep, finalization and
+      index graph keys were captured. Focused baseline compatibility selection passed
+      102/102 on Python 3.10.10 and 102/102 on Python 3.14.9. The exact integrated tree
+      also previously passed 558/558 full-suite tests on Python 3.10.10 and 3.14.3.
+      A first temporary reporting attempt assumed an in-memory semantic key; it was
+      corrected to read semantic_prep_path and confirmed the API's actual return keys.
+  - id: choose-resource-ceilings
+    status: succeeded
+    started_at: 2026-11-29T10:44:30Z
+    finished_at: 2026-11-29T10:44:30Z
+    troubleshoot_invocations: 0
+    tracker_reference: null
+    notes: >-
+      Controller explicitly approved the limits, unknown-metadata fail-closed behavior,
+      and cache/artifact semantics in gfc-2026-11-29-graphify-workloads-go; implementing
+      the approved 46e32f1 plan unchanged.
+  - id: implement-preflight-and-bounded-extraction
+    status: succeeded
+    started_at: 2026-11-29T10:48:49Z
+    finished_at: 2026-11-29T10:59:01Z
+    troubleshoot_invocations: 1
+    tracker_reference: null
+    notes: >-
+      Implemented eager per-input configuration validation and input-byte, Office ZIP/output,
+      PDF page, image pixel/working-data, media duration, cooperative elapsed-time and
+      accounted-working-data checks. Rejected files are excluded before detection/cache/provider
+      handoff; profile filtering repeats the bounded check and omits failures. Office sidecars
+      and transcripts publish atomically; failed forced refresh preserves the prior transcript
+      without returning it as current. Existing URL cap and 30-second socket timeout remain
+      unchanged; local duration preflight uses PyAV. Added PyAV to the optional video extra.
+      Commit 1ae26d2c567add4fd12b1ace4edb6526c338547e. Focused preflight plus existing
+      detect/transcribe/profile-finalize selection passed 67/67 on Python 3.14.9. One initial
+      test run exposed placeholder `b"fake"` media fixtures; compatibility tests now stub a
+      valid probe while dedicated workload tests exercise fail-closed unknown duration.
+      An initial shell invocation used unavailable `python`; rerun via the explicit venv passed.
+  - id: add-compatibility-and-resource-regressions
+    status: succeeded
+    started_at: 2026-11-29T10:59:01Z
+    finished_at: 2026-11-29T11:03:44Z
+    troubleshoot_invocations: 1
+    tracker_reference: null
+    notes: >-
+      Added hermetic exact-boundary and rejection coverage for general bytes, PDF pages,
+      DOCX/XLSX archive expansion and rendered limits, image metadata/pixels, media duration,
+      elapsed/working data, atomic replacement, invalid configuration, batch continuation,
+      and malformed-PDF skip-before-handoff. In-limit DOCX/XLSX extraction text is asserted
+      byte-for-byte against the captured baseline. Existing export/report/index/profile tests
+      cover graph fields, relationships, report and index paths. The approved exact selection
+      passes 118/118 on Python 3.10.10 and 3.14.9. Full suites pass 574/574 on both. The
+      fixtures use standard-library PNG construction and pypdf, not Pillow/ReportLab, after
+      the first cross-version run exposed those undeclared optional test dependencies.
+      Error review of the parser-failure boundary found and fixed swallowed malformed-PDF
+      failures: detection now skips them with exception type/context before cache or agent
+      handoff. No remaining findings at that site.
+  - id: reconcile-docs-and-full-verification
+    status: succeeded
+    started_at: 2026-11-29T11:03:44Z
+    finished_at: 2026-11-29T11:04:21Z
+    troubleshoot_invocations: 0
+    tracker_reference: null
+    notes: >-
+      README, SECURITY, ARCHITECTURE and TODO now describe the exact implemented defaults,
+      environment overrides, per-input semantics, rejection and atomic-publication behavior,
+      and cooperative-time/accounted-data limitations. Final full suites passed 574/574 on
+      Python 3.10.10 and 574/574 on Python 3.14.9. The exact hermetic compatibility selection
+      passed 118/118 on both versions with no skips. `pip_audit --strict .` reported no known
+      vulnerabilities; `git diff --check` passed. Output regressions include unchanged graph
+      fields/relationships, report generation, index round-trips and profile output paths.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import http.client
+import math
 import sys
 import urllib.parse
 import urllib.request
@@ -14,6 +15,13 @@ from graphify.security import (
     _proxy_is_configured_for_url,
     _validate_url_syntax,
 )
+from graphify.workload_limits import (
+    WorkloadBudget,
+    WorkloadLimitExceeded,
+    atomic_write_text,
+    check_file_bytes,
+    load_workload_limits,
+)
 
 
 VIDEO_EXTENSIONS = {'.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v', '.mp3', '.wav', '.m4a', '.ogg'}
@@ -22,7 +30,6 @@ URL_PREFIXES = ('http://', 'https://', 'www.')
 _DEFAULT_MODEL = "base"
 _TRANSCRIPTS_DIR = "graphify-out/transcripts"
 _FALLBACK_PROMPT = "Use proper punctuation and paragraph breaks."
-_DEFAULT_MAX_VIDEO_BYTES = 1_073_741_824  # 1 GiB
 
 
 def _model_name() -> str:
@@ -63,24 +70,21 @@ def _normalize_media_url(url: str) -> str:
 
 
 def _max_video_bytes() -> int:
-    raw = os.environ.get("GRAPHIFY_MAX_VIDEO_BYTES")
-    if raw is None:
-        return _DEFAULT_MAX_VIDEO_BYTES
-    try:
-        limit = int(raw)
-    except ValueError as exc:
-        raise ValueError("GRAPHIFY_MAX_VIDEO_BYTES must be a positive integer.") from exc
-    if limit < 1:
-        raise ValueError("GRAPHIFY_MAX_VIDEO_BYTES must be a positive integer.")
-    return limit
+    return load_workload_limits().max_url_download_bytes
 
 
-def download_audio(url: str, output_dir: Path) -> Path:
+def download_audio(
+    url: str,
+    output_dir: Path,
+    *,
+    budget: WorkloadBudget | None = None,
+) -> Path:
     """Download audio-only stream from a URL using yt-dlp.
 
     Returns the path to the downloaded audio file (.m4a or .opus).
     Uses cached file if already downloaded.
     """
+    limits = load_workload_limits()
     url = _normalize_media_url(url)
     _validate_url_syntax(url)
     # Fail on an active proxy before loading yt-dlp or resolving the target. A
@@ -120,9 +124,13 @@ def download_audio(url: str, output_dir: Path) -> Path:
         'no_warnings': True,
         'noplaylist': True,
         'socket_timeout': 30,
-        'max_filesize': _max_video_bytes(),
+        'max_filesize': limits.max_url_download_bytes,
         'postprocessors': [],  # no ffmpeg needed — use native audio
     }
+    if budget is not None:
+        ydl_opts['progress_hooks'] = [
+            lambda _status: budget.check_time("downloading URL media")
+        ]
 
     print(f"  downloading audio: {url[:80]} ...", flush=True)
     with _build_pinned_youtube_dl(yt_dlp)(ydl_opts) as ydl:
@@ -329,37 +337,126 @@ def transcribe(
     initial_prompt: domain hint for Whisper (built from corpus god nodes).
     force: re-transcribe even if transcript already exists.
     """
+    limits = load_workload_limits()
+    budget = WorkloadBudget(video_path, limits)
     out_dir = Path(output_dir) if output_dir else Path(_TRANSCRIPTS_DIR)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
-    if is_url(str(video_path)):
-        audio_path = download_audio(_normalize_media_url(str(video_path)), out_dir / "downloads")
+    remote_input = is_url(str(video_path))
+    if remote_input:
+        audio_path = download_audio(
+            _normalize_media_url(str(video_path)), out_dir / "downloads", budget=budget
+        )
+        downloaded_size = audio_path.stat().st_size
+        url_limit = limits.max_url_download_bytes
+        if downloaded_size > url_limit:
+            raise WorkloadLimitExceeded(
+                f"{audio_path}: downloaded audio is {downloaded_size} bytes, above the existing "
+                f"GRAPHIFY_MAX_VIDEO_BYTES URL cap ({url_limit}); the input was skipped."
+            )
     else:
         audio_path = Path(video_path)
+        check_file_bytes(audio_path, limits, budget)
+
+    budget.check_time("media acquisition")
+    _probe_media_duration(audio_path, budget, limits, check_local_size=not remote_input)
 
     transcript_path = out_dir / (audio_path.stem + ".txt")
     if transcript_path.exists() and not force:
         return transcript_path
 
+    # Preflight completes before the heavyweight speech model is loaded and
+    # before a transcript destination or temporary file is opened.
     WhisperModel = _get_whisper()
     model_name = _model_name()
     prompt = initial_prompt or _FALLBACK_PROMPT
 
     print(f"  transcribing {audio_path.name} (model={model_name}) ...", flush=True)
     model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    budget.check_time("loading the speech model")
     segments, info = model.transcribe(
         str(audio_path),
         beam_size=5,
         initial_prompt=prompt,
     )
 
-    lines = [segment.text.strip() for segment in segments if segment.text.strip()]
+    lines = []
+    transcript_chars = 0
+    transcript_bytes = 0
+    for segment in segments:
+        budget.check_time("transcribing media segments")
+        line = segment.text.strip()
+        if not line:
+            continue
+        separator = 1 if lines else 0
+        transcript_chars += len(line) + separator
+        transcript_bytes += len(line.encode("utf-8")) + separator
+        budget.check_working_bytes(transcript_bytes, "transcript text")
+        lines.append(line)
     transcript = "\n".join(lines)
 
-    transcript_path.write_text(transcript, encoding="utf-8")
+    budget.check_time("before transcript publication")
+    atomic_write_text(transcript_path, transcript, budget)
     lang = info.language if hasattr(info, "language") else "unknown"
     print(f"  transcript saved -> {transcript_path} (lang={lang}, {len(lines)} segments)")
     return transcript_path
+
+
+def _probe_media_duration(
+    audio_path: Path,
+    budget: WorkloadBudget,
+    limits,
+    *,
+    check_local_size: bool = True,
+) -> float:
+    """Read container metadata only and fail closed when duration is unknown."""
+    if check_local_size:
+        check_file_bytes(audio_path, limits, budget)
+    try:
+        import av
+    except ImportError as exc:
+        raise WorkloadLimitExceeded(
+            f"{audio_path}: media duration cannot be established because PyAV is unavailable; "
+            "install graphifyy[video] before processing local media."
+        ) from exc
+
+    container = None
+    try:
+        container = av.open(str(audio_path), mode="r")
+        budget.check_time("probing media duration")
+        candidates = []
+        container_duration = getattr(container, "duration", None)
+        if container_duration is not None:
+            # PyAV container duration uses AV_TIME_BASE (microseconds).
+            candidates.append(float(container_duration) / float(av.time_base))
+        for stream in getattr(container, "streams", ()):
+            stream_duration = getattr(stream, "duration", None)
+            time_base = getattr(stream, "time_base", None)
+            if stream_duration is not None and time_base is not None:
+                candidates.append(float(stream_duration * time_base))
+        finite = [value for value in candidates if math.isfinite(value) and value > 0]
+        if not finite:
+            raise WorkloadLimitExceeded(
+                f"{audio_path}: media duration could not be established; the input was skipped."
+            )
+        duration = max(finite)
+        if duration > limits.max_media_duration_seconds:
+            raise WorkloadLimitExceeded(
+                f"{audio_path}: duration {duration:.3f}s exceeds "
+                f"GRAPHIFY_MAX_MEDIA_DURATION_SECONDS "
+                f"({limits.max_media_duration_seconds}s); the input was skipped."
+            )
+        budget.check_time("media duration preflight")
+        return duration
+    except WorkloadLimitExceeded:
+        raise
+    except Exception as exc:
+        raise WorkloadLimitExceeded(
+            f"{audio_path}: media duration could not be established safely "
+            f"({type(exc).__name__}: {exc}); the input was skipped."
+        ) from exc
+    finally:
+        if container is not None:
+            container.close()
 
 
 def transcribe_all(
@@ -374,6 +471,10 @@ def transcribe_all(
     """
     if not video_files:
         return []
+
+    # Configuration mistakes abort the batch before any downloader/parser or
+    # model is touched; per-input media failures below remain isolated.
+    load_workload_limits()
 
     transcript_paths = []
     for vf in video_files:
