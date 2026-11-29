@@ -1,0 +1,96 @@
+plan_id: graphify-multimodal-semantic-orchestration-2026-11-29
+title: Orchestrate multimodal profile chunks through the existing Graphify pipeline
+status: proposed; controller-review-required-before-implementation
+created: 2026-11-29
+owner: graphify-lead-92369b
+source: TODO.md; controller assignment gfc-2026-11-29-graphify-next-5
+
+objective: >
+  Give assistants a resumable, bounded workflow for preparing named multimodal
+  profiles, dispatching semantic chunks, collecting their results, retrying
+  incomplete work, and finalizing through Graphify's existing shared pipeline.
+  Keep model dispatch in the assistant runtime and do not add a provider client.
+
+current_state:
+  - "graphify run docs/all and prepare_profile_run generate profile-scoped detection, AST, cache/chunk state, semantic-prompts.json, and per-chunk semantic-prompts/chunk-XXX.txt files."
+  - "graphify/skill.md and graphify/skill-codex.md already tell the coordinator to read the manifest once and give agents only their own chunk-XXX.txt prompt."
+  - "Agents can write chunk results to graphify-out/PROFILE/.graphify-state/semantic-results/chunk-XXX.json. The output payload format is already consumed by finalize_profile_run."
+  - "run docs/all auto-finalizes when JSON result files are present; finalize_profile_run rejects missing chunks unless the caller explicitly opts into partial completion."
+  - "There is no first-class status/dispatch loop that enumerates pending chunk files, bounds retries, or makes incomplete results easy to resume."
+
+proposed_workflow:
+  prepare:
+    command: "graphify run docs TARGET_ROOT or graphify run all TARGET_ROOT"
+    result: "One prepared run state per matching profile, written below graphify-out/PROFILE/.graphify-state/."
+  enumerate:
+    - "Coordinator reads semantic-prompts.json once per profile to establish expected chunk numbers and total_chunks."
+    - "Dispatch only chunks whose semantic-results/chunk-XXX.json file is absent or invalid. Existing valid results are retained and skipped on resume."
+    - "Give each worker only its matching semantic-prompts/chunk-XXX.txt file; do not fan the full manifest out to workers."
+  dispatch_and_retry:
+    - "Use only the active assistant runtime's existing subagent/task mechanism; do not call an external model API or create provider credentials."
+    - "Use the runtime's native per-task timeout. Retry a timed-out, missing, or invalid chunk at most once (two attempts total); preserve completed chunk files across retries."
+    - "If an attempt fails twice, leave the profile prepared, report failed chunk numbers, and stop before finalization."
+  collect_and_finalize:
+    - "Collect each result at its corresponding chunk-XXX.json path using the existing semantic result object/list format. Do not merge or rewrite Graphify graph data in the assistant."
+    - "Before automatic finalize, confirm exactly one valid result per expected chunk and report missing/invalid chunk numbers. Partial finalization remains an explicit recovery action through the existing --allow-partial options."
+    - "After complete collection, use graphify run docs/all to finalize with the existing build_graph_outputs and graph index registration path."
+
+proposed_interface:
+  assistant_entry: "Expand /graphify and $graphify guidance for the full prepare, dispatch, retry, collect, and finalize flow."
+  graphify_support: >
+    Add a read-only `graphify profile-status TARGET_ROOT --profile NAME` helper
+    (or equivalent library API selected during implementation) that reads the
+    existing prompt manifest and result directory and returns one JSON object
+    with expected, valid, missing, and invalid chunk ids. It must not modify
+    prepared files, results, graphs, or index.json. Existing run/prepare and
+    finalize commands remain the mutation boundaries.
+  rationale: >
+    Graphify can reliably prepare and finalize data but cannot dispatch work to
+    a session-specific assistant runtime from a generic Python package. The
+    assistant is therefore the coordinator; a small read-only status surface
+    makes retries and result collection testable without coupling Graphify to a
+    particular model vendor or agent framework.
+
+invariants:
+  - "Keep graph.json, GRAPH_REPORT.md, graph.html, optional graph.graphml, index.json, semantic prompt, and semantic result schemas unchanged."
+  - "Keep result files in the existing per-profile semantic-results directory and do not overwrite valid completed results on resume."
+  - "Only finalize after complete validated results by default; partial finalization remains explicit."
+  - "An incomplete, timed-out, or invalid run leaves the prior graph, report, sidecars, and index bytes unchanged."
+  - "The status surface is read-only and target-root based; no target-repo wrapper or preinstalled Graphify integration is required."
+  - "No provider client, API key, model-specific dispatch library, or new graph output format is introduced."
+  - "Retries and concurrency are bounded; failures are reported by profile and chunk without hiding the original error."
+
+plan:
+  goal_validation:
+    - "A synthetic docs profile can be prepared, its pending chunks enumerated, missing work resumed, and complete results finalized through the existing shared pipeline."
+    - "Timeout/invalid-result cases stop before finalization, preserve prior graph/index bytes, and return an actionable list of failed or missing chunk numbers."
+    - "The same skill workflow is documented for Claude and Codex; both full Python 3.10 and 3.14 suites pass."
+  steps:
+    - id: implement-read-only-status
+      description: Add a target-root status helper that identifies complete, missing, and invalid semantic chunk results.
+      command: "Implement the approved profile-status API in Graphify and add temporary-root tests in tests/test_multimodal.py and tests/test_main.py."
+      validation: "Tests assert JSON output, no writes, profile/chunk association, malformed result reporting, and unchanged graph/index bytes."
+      depends_on: []
+      fatal_on_failure: true
+    - id: update-assistant-orchestration
+      description: Document bounded dispatch, resume, retry, and finalize behavior in both Graphify assistant skills.
+      command: "Update graphify/skill.md and graphify/skill-codex.md with the approved assistant-runtime orchestration workflow."
+      validation: "Review that workers receive only their chunk prompt, retries are bounded, existing valid results are preserved, and no provider client is implied."
+      depends_on: [implement-read-only-status]
+      fatal_on_failure: true
+    - id: verify-resume-and-finalize
+      description: Verify complete, partial, invalid, and resumed chunk runs through the real CLI entry points on synthetic target roots.
+      command: "Run /tmp/graphify-verify-310/bin/python -m pytest -q tests/test_multimodal.py tests/test_main.py and /tmp/graphify-verify-314/bin/python -m pytest -q tests/test_multimodal.py tests/test_main.py."
+      validation: "All focused tests pass; complete runs preserve graph/index schemas; incomplete runs leave prior graph/report/index bytes unchanged."
+      depends_on: [implement-read-only-status, update-assistant-orchestration]
+      fatal_on_failure: true
+    - id: full-suite
+      description: Run both full suites after the approved orchestration implementation.
+      command: "Run /tmp/graphify-verify-310/bin/python -m pytest -q and /tmp/graphify-verify-314/bin/python -m pytest -q."
+      validation: "Both full suites pass and git diff --check passes."
+      depends_on: [verify-resume-and-finalize]
+      fatal_on_failure: true
+
+review_gate:
+  - "This is a plan-first proposal only. The controller requested the plan before any build; no orchestration implementation, dispatch, or target-repo output generation has started."
+  - "Controller review should confirm the CLI/API boundary and bounded retry contract before implementation."

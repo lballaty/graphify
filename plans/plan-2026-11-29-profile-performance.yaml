@@ -1,0 +1,90 @@
+plan_id: graphify-profile-performance-2026-11-29
+title: Reuse root detection across grouped multimodal profile runs
+status: proposed; controller-review-required-before-implementation
+created: 2026-11-29
+owner: graphify-lead-92369b
+source: TODO.md; controller assignment gfc-2026-11-29-graphify-next-5
+
+objective: >
+  Reduce repeated full-root detection during grouped docs/mixed/planning profile
+  runs while preserving each profile's exact filtered detection payload and
+  keeping the MCP search index scoped to the graph/server that owns it.
+
+measurement:
+  environment: "macOS, system Python 3.14.3, Graphify checkout at 3927943"
+  synthetic_target: "/tmp/test-repo-graphifyperf-20261129-q7m2 (removed after measurement)"
+  profile_detection:
+    fixture: "6 synthetic files across src, docs, and plans; 2 saved multimodal profiles (docs and planning), matching the groups handled by the grouped docs pipeline."
+    method: "Eleven-run median comparing detect_for_profile once per multimodal profile against one detect(root.resolve()) followed by filter_detection_for_profile for each saved profile. The shared and separate payloads were compared for equality before timing."
+    separate_detect_per_profile_seconds: 0.007938
+    one_detection_then_profile_filters_seconds: 0.004882
+    relative_speedup: 1.63
+    payloads_equal: true
+    call_count: "2 root detect calls reduced to 1 for two multimodal profiles."
+  mcp_search_index:
+    fixture: "In-memory synthetic NetworkX graph with 2,500 nodes, 2,499 edges, and 20 repeated queries."
+    method: "Seven-run median comparing _score_nodes without an index to _score_nodes using one _build_search_index result reused across all queries. Results were compared for equality before timing."
+    index_build_seconds: 0.004990
+    twenty_unindexed_queries_seconds: 0.087906
+    twenty_indexed_queries_seconds: 0.029491
+    speedup_with_index: 2.98
+    indexed_and_unindexed_results_equal: true
+    current_behavior: "graphify.serve.serve already builds one search index after graph load and passes it to every MCP handler for the server lifetime; no cross-graph/global cache is needed."
+  harness_note: >
+    The initial equivalence check used /tmp without canonicalizing the root,
+    whereas detect_for_profile resolves it to /private/tmp on this host. That
+    made include matching reject all shared-path files. Repeating with one
+    resolved root produced identical payloads; this was a benchmark harness
+    path mismatch, not a product-code difference.
+
+proposed_change:
+  detection: >
+    Add a run-scoped raw-detection snapshot for grouped docs/mixed/planning
+    profiles. Detect once per graphify run/update invocation, then apply the
+    existing include/exclude, word-count, and workload-skip filtering separately
+    for each profile. Pass the snapshot only through internal helper arguments;
+    preserve direct prepare_profile_run and detect_for_profile behavior when no
+    snapshot is supplied. Do not add a process-wide or persistent cache.
+  mcp_index: >
+    Keep the existing one-index-per-loaded-graph MCP behavior. The measurements
+    confirm its benefit; do not add a global cache that could become stale when
+    a graph reloads or mutates. If index internals are tightened, keep them
+    private to the server lifetime and read-only to query handlers.
+
+invariants:
+  - "For identical root bytes and profile definitions, each profile's detection payload must be byte-for-byte JSON-equivalent to independent detection, including warnings, workload skips, totals, and selected paths."
+  - "Resolve the target root once and pass that canonical path to both detect and profile filtering; symlink aliases must not empty include matches."
+  - "Never share mutable filtered profile payloads between profiles."
+  - "Do not cache across separate invocations; every invocation observes file changes present at its start."
+  - "Preserve graph, report, semantic prompt/result, index, and saved-profile schemas and output locations."
+  - "MCP indexed and unindexed helper results remain equal; the per-server index is discarded with its graph/server."
+  - "No target-repo wrappers, external provider client, or additional persistent state are introduced."
+
+plan:
+  goal_validation:
+    - "A grouped docs run calls raw detect once for N multimodal profiles and retains profile-equivalent detections."
+    - "Synthetic benchmark shows a repeatable reduction in grouped detection time on both Python 3.10 and 3.14 without output/schema changes."
+    - "The existing MCP one-index-per-server path remains result-equivalent and passes query/search tests."
+  steps:
+    - id: implement-run-scoped-detection
+      description: Add an internal run-scoped detection snapshot shared only across profiles in one grouped docs/all invocation.
+      command: "Edit graphify/pipeline.py, graphify/multimodal.py, and graphify/__main__.py to let _run_high_level pass one canonical-root detection snapshot through profile preparation."
+      validation: "Add temporary-root tests that compare each shared-snapshot detection payload with detect_for_profile for docs, mixed, and planning profiles, including workload warnings and symlinked /tmp roots."
+      depends_on: []
+      fatal_on_failure: true
+    - id: preserve-mcp-index-lifetime
+      description: Verify and document the current per-server search-index lifetime without adding a cross-graph cache.
+      command: "Edit tests/test_serve.py only if needed to assert repeated MCP helper calls reuse one index and preserve indexed/unindexed result equality."
+      validation: "Run /tmp/graphify-verify-310/bin/python -m pytest -q tests/test_serve.py and /tmp/graphify-verify-314/bin/python -m pytest -q tests/test_serve.py."
+      depends_on: []
+      fatal_on_failure: false
+    - id: full-compatibility-verification
+      description: Verify grouped profile output contracts and the full suite after snapshot reuse.
+      command: "Run /tmp/graphify-verify-310/bin/python -m pytest -q and /tmp/graphify-verify-314/bin/python -m pytest -q."
+      validation: "Both full suites pass; graph/index/prompt fixtures remain unchanged; git diff --check passes."
+      depends_on: [implement-run-scoped-detection, preserve-mcp-index-lifetime]
+      fatal_on_failure: true
+
+review_gate:
+  - "Controller requested read-only measurement and a plan, then a stop for controller review. No implementation or output generation is authorized by this file."
+  - "The measured MCP cache already exists in graphify.serve.serve; proposed implementation is limited to grouped root-detection reuse unless the controller requests more."
