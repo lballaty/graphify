@@ -161,6 +161,62 @@ def test_safe_fetch_returns_bytes_and_preserves_authority(local_http_server):
     assert requests == [("/", f"public.test:{port}")]
     assert connections == [("127.0.0.1", port)]
 
+
+def test_safe_fetch_pins_an_ipv6_loopback_destination(monkeypatch):
+    from graphify import security
+
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("Host")))
+            body = b"ipv6 pinned"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    class IPv6HTTPServer(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    try:
+        server = IPv6HTTPServer(("::1", 0), Handler)
+    except OSError as exc:
+        pytest.skip(f"IPv6 loopback is unavailable on this host: {exc}")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_port
+    lookups = []
+    connections = []
+    original_connect = socket.socket.connect
+
+    def fake_getaddrinfo(host, target_port, *_args):
+        lookups.append((host, target_port))
+        return [(socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("::1", target_port, 0, 0))]
+
+    def record_connect(sock, address):
+        connections.append(address)
+        return original_connect(sock, address)
+
+    monkeypatch.setattr(security.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(security, "_is_public_address", lambda address: address == "::1")
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(socket.socket, "connect", record_connect)
+    try:
+        assert safe_fetch(f"http://[::1]:{port}/") == b"ipv6 pinned"
+        assert lookups == [("::1", port)]
+        assert requests == [("/", f"[::1]:{port}")]
+        assert connections == [("::1", port, 0, 0)]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_safe_fetch_raises_on_non_2xx(local_http_server):
     start, _, _ = local_http_server
     url, _, _ = start({"/missing": (404, {}, b"Not Found")})

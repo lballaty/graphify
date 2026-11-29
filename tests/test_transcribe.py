@@ -84,7 +84,7 @@ def test_download_size_limit_must_be_positive(monkeypatch):
         _max_video_bytes()
 
 
-def test_real_ytdlp_director_routes_extraction_followups_redirects_and_media_requests(monkeypatch):
+def test_real_ytdlp_native_downloader_routes_extraction_and_saves_local_hls_bytes(monkeypatch, tmp_path):
     yt_dlp = pytest.importorskip("yt_dlp")
     from graphify import security
     from yt_dlp.extractor.common import InfoExtractor
@@ -145,7 +145,7 @@ def test_real_ytdlp_director_routes_extraction_followups_redirects_and_media_req
         ),
         "/page": (200, {"Content-Type": "text/plain"}, b"fixture page"),
         "/followup": (200, {"Content-Type": "application/json"}, b'{"ok": true}'),
-        "/manifest.m3u8": (200, {"Content-Type": "application/vnd.apple.mpegurl"}, b"#EXTM3U\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n"),
+        "/manifest.m3u8": (200, {"Content-Type": "application/vnd.apple.mpegurl"}, b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n"),
         "/segment.ts": (200, {"Content-Type": "video/mp2t"}, b"local segment"),
     })
 
@@ -161,7 +161,8 @@ def test_real_ytdlp_director_routes_extraction_followups_redirects_and_media_req
                 "description": followup,
                 "formats": [{
                     "format_id": "fixture",
-                    "url": f"http://cdn.test:{port}/media",
+                    "url": f"http://cdn.test:{port}/manifest.m3u8",
+                    "protocol": "m3u8_native",
                     "ext": "m4a",
                     "vcodec": "none",
                     "acodec": "aac",
@@ -170,27 +171,24 @@ def test_real_ytdlp_director_routes_extraction_followups_redirects_and_media_req
 
     try:
         downloader_class = __import__("graphify.transcribe", fromlist=["_build_pinned_youtube_dl"])._build_pinned_youtube_dl(yt_dlp)
-        with downloader_class({"quiet": True, "no_warnings": True}) as ydl:
+        output_path = tmp_path / "native_%(id)s.%(ext)s"
+        with downloader_class({
+            "quiet": True,
+            "no_warnings": True,
+            "outtmpl": str(output_path),
+        }) as ydl:
             assert set(ydl._request_director.handlers) == {"GraphifyPinned"}
             ydl.add_info_extractor(LocalFixtureIE(ydl))
-            info = ydl.extract_info(
-                f"http://public.test:{port}/extract", download=False,
-                ie_key="LocalFixture", process=False,
-            )
+            info = ydl.extract_info(f"http://public.test:{port}/extract", ie_key="LocalFixture")
             assert info["title"] == "fixture page"
             assert info["description"] == '{"ok": true}'
-
-            manifest = ydl.urlopen(f"http://cdn.test:{port}/manifest.m3u8")
-            manifest_text = manifest.read().decode()
-            manifest.close()
-            assert "segment.ts" in manifest_text
-            fragment = ydl.urlopen(f"http://fragment.test:{port}/segment.ts")
-            assert fragment.read() == b"local segment"
-            fragment.close()
+            saved_media = tmp_path / "native_fixture.m4a"
+            assert saved_media.exists()
+            assert saved_media.read_bytes() == b"local segment"
 
         assert [(host, request_port) for host, request_port in lookups] == [
             ("public.test", port), ("public.test", port),
-            ("api.test", port), ("cdn.test", port), ("fragment.test", port),
+            ("api.test", port), ("cdn.test", port), ("cdn.test", port),
         ]
         assert [(host, request_port) for host, request_port in connections] == [
             ("127.0.0.1", port)
@@ -203,6 +201,126 @@ def test_real_ytdlp_director_routes_extraction_followups_redirects_and_media_req
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_pinned_ytdlp_rejects_explicit_external_downloader_before_network(monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from graphify import security
+    from graphify.transcribe import _build_pinned_youtube_dl
+
+    lookups = []
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args: lookups.append(args) or [])
+    downloader_class = _build_pinned_youtube_dl(yt_dlp)
+    with pytest.raises(RuntimeError, match="native downloader only"):
+        downloader_class({"external_downloader": "ffmpeg"})
+    assert lookups == []
+
+
+def test_pinned_ytdlp_rejects_automatically_selected_external_downloader_before_network(monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from graphify import security
+    from graphify.transcribe import _build_pinned_youtube_dl
+    from yt_dlp.networking.exceptions import RequestError
+
+    lookups = []
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args: lookups.append(args) or [])
+    downloader_class = _build_pinned_youtube_dl(yt_dlp)
+    with downloader_class({"quiet": True}) as ydl:
+        info = {
+            "id": "fixture",
+            "url": "rtmp://public.test/media",
+            "protocol": "rtmp_ffmpeg",
+            "ext": "m4a",
+        }
+        with pytest.raises(RequestError, match="no external or automatic fallback"):
+            ydl.dl("fixture.m4a", info)
+    assert lookups == []
+
+
+def test_pinned_ytdlp_rejects_unsupported_hls_auto_fallback_before_launch(monkeypatch):
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from graphify import security
+    from graphify.transcribe import _build_pinned_youtube_dl
+    from yt_dlp.networking.exceptions import RequestError
+
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            body = b'#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_port
+    lookups = []
+    connections = []
+    original_connect = socket.socket.connect
+    monkeypatch.setattr(
+        security.socket,
+        "getaddrinfo",
+        lambda host, target_port, *_args: lookups.append((host, target_port)) or [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", target_port))
+        ],
+    )
+    monkeypatch.setattr(security, "_is_public_address", lambda address: address == "127.0.0.1")
+
+    def record_connect(sock, address):
+        connections.append(address)
+        return original_connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", record_connect)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+
+    def forbidden_external_launch(*_args, **_kwargs):
+        raise AssertionError("unsupported HLS must be rejected before FFmpeg launch")
+
+    monkeypatch.setattr("yt_dlp.downloader.external.FFmpegFD.real_download", forbidden_external_launch)
+    downloader_class = _build_pinned_youtube_dl(yt_dlp)
+    try:
+        with downloader_class({"quiet": True}) as ydl:
+            info = {
+                "id": "fixture",
+                "url": f"http://public.test:{port}/unsupported.m3u8",
+                "protocol": "m3u8_native",
+                "ext": "m4a",
+            }
+            with pytest.raises(RequestError, match="external fallback"):
+                ydl.dl("fixture.m4a", info)
+        assert seen == ["/unsupported.m3u8"]
+        assert lookups == [("public.test", port)]
+        assert connections == [("127.0.0.1", port)]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_download_audio_rejects_unsupported_ytdlp_version_before_dns_or_output(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from graphify import security
+
+    lookups = []
+    monkeypatch.setattr("graphify.transcribe._get_yt_dlp", lambda: SimpleNamespace(
+        version=SimpleNamespace(__version__="0.0.0")
+    ))
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *args: lookups.append(args) or [])
+    output_dir = tmp_path / "downloads"
+    with pytest.raises(RuntimeError, match="Pinned Graphify downloads require yt-dlp"):
+        download_audio("http://public.test/media", output_dir)
+    assert lookups == []
+    assert not output_dir.exists()
 
 
 def test_real_ytdlp_director_rejects_configured_proxy_before_dns(monkeypatch):
