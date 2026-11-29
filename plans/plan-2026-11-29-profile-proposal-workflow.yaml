@@ -1,0 +1,124 @@
+plan_id: graphify-profile-proposal-workflow-2026-11-29
+title: Make multi-profile discovery reviewable and reusable from any target root
+status: proposed-for-verifier-review
+created: 2026-11-29
+owner: graphify-lead-92369b
+source: TODO.md; global-fleet-controller assignment gfc-2026-11-29-graphify-profiles-plan
+
+objective: >
+  Make Graphify's multi-profile workflow generic and reviewable: inspect a target
+  from its root path, let the assistant and user refine profile boundaries,
+  persist only the reviewed definitions on explicit confirmation, and then use
+  the existing build and grouped-run pipelines. Keep existing profile and graph
+  outputs compatible for agents.
+
+scope:
+  - Clarify the workflow from target-root inspection through review, persistence, build, and future refresh.
+  - Keep proposal, validation, persistence, and profile discovery behavior in Graphify's Python package and CLI.
+  - Improve deterministic discovery so nested architectural boundaries in large monorepos can be reviewed rather than hidden by a dominant top-level subtree.
+  - Preserve reuse of saved profiles and existing graph outputs by default; make rediscovery or profile replacement explicit.
+  - Align the generic README and assistant skills with the same user-confirmed workflow.
+
+non_goals:
+  - Require target-repo wrappers, generated hooks, or other repo-specific integrations before Graphify can inspect a path.
+  - Add a separate semantic-provider client or replace Graphify's existing structural and multimodal extraction pipelines.
+  - Change the graph, report, graph index, semantic prompt/result, or saved profile data schemas.
+  - Change the existing one-object JSON stdout contract of discover-profiles or mix human diagnostics into that JSON.
+
+current_state_audit:
+  target_root_and_discovery:
+    - "graphify/discover.py: discover_profiles(root) accepts a target root and returns root, graphify_state, top_level_code_dirs, root_code_patterns, visible_top_level_dirs, profiles, and proposal_source."
+    - "The current heuristic counts code files by their first path component, treats selected training directory names specially, and emits core/training/full-first-party candidates. It does not recursively propose architectural boundaries inside a dominant top-level subtree."
+    - "apply_profile_renames supports safe profile-name changes only; no generic input currently carries reviewed include/exclude changes, added/removed profiles, or split/merged views back into Graphify."
+  persistence_and_existing_state:
+    - "inspect_graphify_state reports .graphifyprofiles.json and graphify-out/index.json paths and names. If a saved profile file exists, discovery returns those saved profiles as proposal_source=saved."
+    - "discover-profiles is read-only unless --write is supplied. --write saves only {profiles: ...} into the target root's .graphifyprofiles.json."
+    - "First-time build-profiles saves the heuristic proposal and immediately rebuilds each proposed code profile. If a saved profile file exists, it reuses it and rejects --rename."
+    - "When a saved profile file exists, build-profiles currently sends every saved profile name through the code-only _rebuild_code helper, regardless of kind. The grouped run/update command does route kinds separately; characterize and resolve this mismatch without sending docs/planning profiles through an unintended code-only rebuild."
+    - "The README says existing profile/index state should be reused, while the code path for index-only state must be characterized explicitly before changing build behavior; do not delete existing output directories as part of rediscovery."
+  grouped_and_multimodal_runs:
+    - "graphify/__main__.py routes run/update code, docs, and all through saved profile metadata. Code profiles use graphify.watch._rebuild_code; docs/mixed/planning profiles use graphify.multimodal prepare/finalize helpers."
+    - "graphify/pipeline.py and graphify/multimodal.py own shared graph/output construction and register results in graphify-out/index.json. Preserve these shared paths rather than creating profile-specific graph models."
+  user_facing_guidance:
+    - "README.md documents assistant-guided review and rename overrides, but its only built-in refinement mechanism is --rename; its prose claims confirmed profiles can be written even though there is no reviewed-proposal input option."
+    - "graphify/skill.md and graphify/skill-codex.md describe grouped refreshes but do not give the complete inspect, discuss, refine, confirm, persist workflow for first-time multi-profile analysis."
+  compatibility_contracts:
+    - "tests/test_main.py asserts discover-profiles stdout is exactly one parseable JSON object; human guidance is on stderr. Preserve this behavior for heuristic and reviewed proposals."
+    - "The saved config schema is {profiles: {NAME: {kind, purpose, includes, excludes}}}; names are validated and kinds are code, docs, mixed, or planning."
+    - "Graph output paths remain under the target root's graphify-out/; graph.json, GRAPH_REPORT.md, graph.html, optional graph.graphml, and index.json version 1 retain their existing layouts and schemas."
+
+chosen_reviewed_proposal_interface:
+  command: "graphify discover-profiles TARGET_ROOT --proposal-file REVIEWED_PROFILE_CONFIG [--write]"
+  input_format: >
+    REVIEWED_PROFILE_CONFIG uses the existing .graphifyprofiles.json shape,
+    {"profiles": {NAME: {"kind": ..., "purpose": ..., "includes": [...],
+    "excludes": [...]}}}. Profile names and definitions are validated with the
+    existing profile rules before output or persistence.
+  behavior:
+    - "Without --proposal-file, discovery remains the current deterministic heuristic inspection."
+    - "With --proposal-file and without --write, Graphify validates the reviewed definitions and emits one JSON proposal object; it does not write the target repo or build outputs."
+    - "With --proposal-file and --write, Graphify persists the validated definitions to TARGET_ROOT/.graphifyprofiles.json and does not build outputs. This explicit command is the persistence boundary."
+    - "The assistant must obtain user agreement on names, purposes, includes, excludes, and profile boundaries before invoking --write or any build command."
+    - "An existing .graphifyprofiles.json remains authoritative by default. Replacing it requires an explicit reviewed proposal plus --write; existing graph output files are never deleted implicitly."
+    - "After persistence, the existing build-profiles command handles code profiles and run/update handles saved profile kinds through the existing shared pipelines."
+  rationale: >
+    The proposal is already JSON on stdout and the persisted profile config is
+    already JSON. Accepting the existing config shape avoids a new DSL, keeps
+    the CLI usable from any target root, lets assistants edit names and path
+    boundaries before persistence, and leaves graph generation as a separate
+    explicit action. It also preserves the current stdout framing contract.
+
+workflow_contract:
+  - "Inspect the target root without writing files and report existing profile/index state."
+  - "Analyze broad and nested repository structure; propose separate, merged, or excluded path groups with a purpose for each profile. Heuristics are candidates, not authority to overwrite user choices."
+  - "Review and revise the proposal with the user, including profile names, kinds, purpose, includes, and excludes."
+  - "Persist only the reviewed proposal through --proposal-file plus --write after user agreement."
+  - "Build only after confirmation; retain existing saved profiles and outputs unless the user explicitly supplies a replacement proposal or requests rediscovery."
+  - "Use index.json to make outputs discoverable to later agents; keep graph/index schemas and the shared code/multimodal pipelines unchanged."
+  - "No target-repo wrapper or project-specific integration is required for inspect, review, persistence, build, or refresh."
+
+synthetic_test_contract:
+  fixtures: "Create all target repositories under pytest temporary directories with tiny source/docs files; no external corpora, model credentials, network access, or provider calls."
+  required_cases:
+    - "An arbitrary target root can be inspected from a different current working directory; discovery changes no target files unless --write is explicitly passed."
+    - "A nested monorepo fixture with a dominant source subtree and distinct backend, UI, edge/function, schema, and test areas exposes useful nested candidates for assistant review without hard-coded project names."
+    - "An edited proposal can rename profiles and change includes/excludes to split, merge, or exclude areas; resulting definitions match the reviewed document exactly."
+    - "--proposal-file without --write is read-only; --proposal-file with --write writes only the target root's .graphifyprofiles.json and never writes outside the target root."
+    - "Malformed JSON, invalid profile names, invalid kinds, and invalid include/exclude types fail before changing an existing profile config or graph/index outputs."
+    - "An existing saved profile config remains the default source; an explicit reviewed replacement requires --write and updates only the selected config, not unrelated graph outputs."
+    - "Index-only existing state is reported and preserved during inspection; no previous graph or index entry is removed without an explicit confirmed action."
+    - "build-profiles does not overwrite docs, mixed, or planning outputs through the code-only helper; grouped run/update continues to route those kinds through the multimodal pipeline."
+    - "The CLI keeps stdout to exactly one parseable JSON object and sends human diagnostics to stderr for heuristic and reviewed proposals."
+    - "After confirmed persistence, code builds and docs/multimodal runs use the current shared pipelines and register outputs with the existing graph/index schemas."
+    - "README and both assistant skill surfaces explain the same inspect-review-confirm-persist-build workflow and never imply that heuristic discovery alone is user confirmation."
+
+implementation_steps_after_verifier:
+  - id: proposal-validation
+    description: Add validated reviewed-proposal loading and generic CLI support for --proposal-file while preserving the discovery stdout contract.
+    command: "Implement only after verifier -34 accepts this specification; edit graphify/discover.py and graphify/__main__.py with regression tests in tests/test_discover.py and tests/test_main.py."
+    validation: "Run tests/test_discover.py and tests/test_main.py on Python 3.10 and Python 3.14; assert one-object stdout and unchanged target files when --write is absent."
+    depends_on: []
+    fatal_on_failure: true
+  - id: nested-discovery-and-state
+    description: Improve generic nested-boundary proposals and characterize existing config/index reuse without deleting prior outputs.
+    command: "Implement only after proposal-validation; edit graphify/discover.py and related profile/run helpers only where tests identify a concrete gap."
+    validation: "Run synthetic nested-monorepo and existing-state tests on Python 3.10 and Python 3.14; compare saved profile and graph/index schemas."
+    depends_on: [proposal-validation]
+    fatal_on_failure: true
+  - id: assistant-guidance
+    description: Align the generic README and assistant skills with the inspect-review-confirm-persist-build workflow.
+    command: "Implement only after nested-discovery-and-state; update README.md, graphify/skill.md, and graphify/skill-codex.md."
+    validation: "Assert required workflow guidance is present and no target-repo integration is described as a prerequisite."
+    depends_on: [nested-discovery-and-state]
+    fatal_on_failure: true
+  - id: full-compatibility
+    description: Verify all Graphify behavior and output contracts after the workflow changes.
+    command: "Run the full pytest suite with the Python 3.10 and Python 3.14 environments."
+    validation: "Both full suites pass; graph/index output schema fixtures and discover-profiles stdout contract remain unchanged; git diff --check passes."
+    depends_on: [proposal-validation, nested-discovery-and-state, assistant-guidance]
+    fatal_on_failure: true
+
+review_gate:
+  - "Controller agreed to steps 1-3 under gfc-2026-11-29-graphify-profiles-plan. Submit this committed specification to verifier -34."
+  - "Do not begin implementation_steps_after_verifier until verifier acceptance and explicit controller GO."
+  - "If verifier requests changes to user-confirmation semantics, existing-state behavior, proposal input format, or output compatibility, revise this specification and resubmit before implementation."
